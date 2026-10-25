@@ -1,11 +1,14 @@
-#include "llvm/IR/Operator.h"
-#include "llvm/IR/GetElementPtrTypeIterator.h"
-#include "llvm/IR/Instructions.h"
-#include "llvm/IR/Type.h"
+
+#include "dxil/IR/Operator.h"
+#include "dxil/IR/GetElementPtrTypeIterator.h"
+#include "dxil/IR/Instructions.h"
+#include "dxil/IR/Type.h"
 
 #include "ConstantsContext.h"
 
-namespace llvm {
+using namespace llvm;
+
+namespace dxil {
 Type *GEPOperator::getSourceElementType() const {
   if (auto *I = dyn_cast<GetElementPtrInst>(this))
     return I->getSourceElementType();

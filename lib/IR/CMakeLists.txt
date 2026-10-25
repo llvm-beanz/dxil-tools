@@ -1,14 +1,11 @@
-add_llvm_library(LLVMCore
+add_llvm_library(DXILCore
   AsmWriter.cpp
   Attributes.cpp
   AutoUpgrade.cpp
   BasicBlock.cpp
   Comdat.cpp
   ConstantFold.cpp
-  ConstantRange.cpp
   Constants.cpp
-  Core.cpp
-  DIBuilder.cpp
   DataLayout.cpp
   DebugInfo.cpp
   DebugInfoMetadata.cpp
@@ -17,27 +14,18 @@ add_llvm_library(LLVMCore
   DiagnosticPrinter.cpp
   Dominators.cpp
   Function.cpp
-  GCOV.cpp
   GVMaterializer.cpp
   Globals.cpp
-  IRBuilder.cpp
-  IRPrintingPasses.cpp
   InlineAsm.cpp
   Instruction.cpp
   Instructions.cpp
   IntrinsicInst.cpp
   LLVMContext.cpp
   LLVMContextImpl.cpp
-  LegacyPassManager.cpp
-  MDBuilder.cpp
-  Mangler.cpp
   Metadata.cpp
   MetadataTracking.cpp
   Module.cpp
   Operator.cpp
-  Pass.cpp
-  PassManager.cpp
-  PassRegistry.cpp
   Statepoint.cpp
   Type.cpp
   TypeFinder.cpp
@@ -45,11 +33,15 @@ add_llvm_library(LLVMCore
   User.cpp
   Value.cpp
   ValueSymbolTable.cpp
-  ValueTypes.cpp
   Verifier.cpp
 
   ADDITIONAL_HEADER_DIRS
-  ${LLVM_MAIN_INCLUDE_DIR}/llvm/IR
-  )
+  ${DXIL_TOOLS_SOURCE_DIR}/include/dxil/IR
 
-add_dependencies(LLVMCore intrinsics_gen)
+  DEPENDS
+  dxil_intrinsics_gen
+
+  LINK_COMPONENTS
+  Core
+  Support
+  )

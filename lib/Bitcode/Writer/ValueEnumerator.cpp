@@ -14,17 +14,19 @@
 #include "ValueEnumerator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DebugInfoMetadata.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/Instructions.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IR/UseListOrder.h"
-#include "llvm/IR/ValueSymbolTable.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/DebugInfoMetadata.h"
+#include "dxil/IR/DerivedTypes.h"
+#include "dxil/IR/Instructions.h"
+#include "dxil/IR/Module.h"
+#include "dxil/IR/UseListOrder.h"
+#include "dxil/IR/ValueSymbolTable.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 using namespace llvm;
+
+namespace dxil {
 
 namespace {
 struct OrderMap {
@@ -515,7 +517,7 @@ void ValueEnumerator::EnumerateNamedMetadata(const Module &M) {
   for (Module::const_named_metadata_iterator I = M.named_metadata_begin(),
                                              E = M.named_metadata_end();
        I != E; ++I)
-    EnumerateNamedMDNode(I);
+    EnumerateNamedMDNode(&*I);
 }
 
 void ValueEnumerator::EnumerateNamedMDNode(const NamedMDNode *MD) {
@@ -731,7 +733,7 @@ void ValueEnumerator::incorporateFunction(const Function &F) {
   // Adding function arguments to the value table.
   for (Function::const_arg_iterator I = F.arg_begin(), E = F.arg_end();
        I != E; ++I)
-    EnumerateValue(I);
+    EnumerateValue(&*I);
 
   FirstFuncConstantID = Values.size();
 
@@ -744,8 +746,8 @@ void ValueEnumerator::incorporateFunction(const Function &F) {
             isa<InlineAsm>(*OI))
           EnumerateValue(*OI);
       }
-    BasicBlocks.push_back(BB);
-    ValueMap[BB] = BasicBlocks.size();
+    BasicBlocks.push_back(&*BB);
+    ValueMap[&*BB] = BasicBlocks.size();
   }
 
   // Optimize the constant layout.
@@ -770,7 +772,7 @@ void ValueEnumerator::incorporateFunction(const Function &F) {
       }
 
       if (!I->getType()->isVoidTy())
-        EnumerateValue(I);
+        EnumerateValue(&*I);
     }
   }
 
@@ -798,7 +800,7 @@ static void IncorporateFunctionInfoGlobalBBIDs(const Function *F,
                                  DenseMap<const BasicBlock*, unsigned> &IDMap) {
   unsigned Counter = 0;
   for (Function::const_iterator BB = F->begin(), E = F->end(); BB != E; ++BB)
-    IDMap[BB] = ++Counter;
+    IDMap[&*BB] = ++Counter;
 }
 
 /// getGlobalBasicBlockID - This returns the function-specific ID for the
@@ -816,3 +818,5 @@ unsigned ValueEnumerator::getGlobalBasicBlockID(const BasicBlock *BB) const {
 uint64_t ValueEnumerator::computeBitsRequiredForTypeIndicies() const {
   return Log2_32_Ceil(getTypes().size() + 1);
 }
+
+} // namespace dxil

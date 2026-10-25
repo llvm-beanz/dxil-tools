@@ -1,10 +1,16 @@
-add_llvm_library(LLVMBitReader
-  BitReader.cpp
+add_llvm_library(DXILBitReader
   BitcodeReader.cpp
-  BitstreamReader.cpp
 
   ADDITIONAL_HEADER_DIRS
-  ${LLVM_MAIN_INCLUDE_DIR}/llvm/Bitcode
-  )
+  ${DXIL_TOOLS_SOURCE_DIR}/include/dxil/Bitcode
 
-add_dependencies(LLVMBitReader intrinsics_gen)
+  DEPENDS
+  dxil_intrinsics_gen
+
+  LINK_LIBS
+  DXILCore
+
+  LINK_COMPONENTS
+  BitstreamReader
+  Support
+  )

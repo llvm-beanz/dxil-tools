@@ -12,7 +12,6 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/GVMaterializer.h"
-using namespace llvm;
+#include "dxil/IR/GVMaterializer.h"
 
-GVMaterializer::~GVMaterializer() {}
+dxil::GVMaterializer::~GVMaterializer() = default;

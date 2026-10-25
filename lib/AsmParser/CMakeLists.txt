@@ -1,12 +1,18 @@
 # AsmParser
-add_llvm_library(LLVMAsmParser
+add_llvm_library(DXILAsmParser
   LLLexer.cpp
   LLParser.cpp
   Parser.cpp
 
   ADDITIONAL_HEADER_DIRS
-  ${LLVM_MAIN_INCLUDE_DIR}/llvm/Analysis
+  ${DXIL_TOOLS_SOURCE_DIR}/include/dxil/AsmParser
 
   DEPENDS
-  intrinsics_gen
+  dxil_intrinsics_gen
+
+  LINK_LIBS
+  DXILCore
+
+  LINK_COMPONENTS
+  Support
   )

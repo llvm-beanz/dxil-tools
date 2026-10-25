@@ -12,34 +12,34 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/DebugInfo.h"
+#include "dxil/IR/DebugInfo.h"
 #include "LLVMContextImpl.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/DerivedTypes.h"
+#include "dxil/IR/GVMaterializer.h"
+#include "dxil/IR/Instructions.h"
+#include "dxil/IR/IntrinsicInst.h"
+#include "dxil/IR/Intrinsics.h"
+#include "dxil/IR/Module.h"
+#include "dxil/IR/ValueHandle.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
-#include "llvm/Analysis/ValueTracking.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DIBuilder.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/Instructions.h"
-#include "llvm/IR/IntrinsicInst.h"
-#include "llvm/IR/Intrinsics.h"
-#include "llvm/IR/GVMaterializer.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IR/ValueHandle.h"
+#include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/Support/Debug.h"
-#include "llvm/Support/Dwarf.h"
 #include "llvm/Support/raw_ostream.h"
 using namespace llvm;
 using namespace llvm::dwarf;
 
-DISubprogram *llvm::getDISubprogram(const MDNode *Scope) {
+namespace dxil {
+
+DISubprogram *getDISubprogram(const MDNode *Scope) {
   if (auto *LocalScope = dyn_cast_or_null<DILocalScope>(Scope))
     return LocalScope->getSubprogram();
   return nullptr;
 }
 
-DISubprogram *llvm::getDISubprogram(const Function *F) {
+DISubprogram *getDISubprogram(const Function *F) {
   // We look for the first instr that has a debug annotation leading back to F.
   for (auto &BB : *F) {
     auto Inst = std::find_if(BB.begin(), BB.end(), [](const Instruction &Inst) {
@@ -56,7 +56,7 @@ DISubprogram *llvm::getDISubprogram(const Function *F) {
   return nullptr;
 }
 
-DICompositeTypeBase *llvm::getDICompositeType(DIType *T) {
+DICompositeTypeBase *getDICompositeType(DIType *T) {
   if (auto *C = dyn_cast_or_null<DICompositeTypeBase>(T))
     return C;
 
@@ -71,8 +71,7 @@ DICompositeTypeBase *llvm::getDICompositeType(DIType *T) {
   return nullptr;
 }
 
-DITypeIdentifierMap
-llvm::generateDITypeIdentifierMap(const NamedMDNode *CU_Nodes) {
+DITypeIdentifierMap generateDITypeIdentifierMap(const NamedMDNode *CU_Nodes) {
   DITypeIdentifierMap Map;
   for (unsigned CUi = 0, CUe = CU_Nodes->getNumOperands(); CUi != CUe; ++CUi) {
     auto *CU = cast<DICompileUnit>(CU_Nodes->getOperand(CUi));
@@ -96,222 +95,7 @@ llvm::generateDITypeIdentifierMap(const NamedMDNode *CU_Nodes) {
   return Map;
 }
 
-//===----------------------------------------------------------------------===//
-// DebugInfoFinder implementations.
-//===----------------------------------------------------------------------===//
-
-void DebugInfoFinder::reset() {
-  CUs.clear();
-  SPs.clear();
-  GVs.clear();
-  TYs.clear();
-  Scopes.clear();
-  NodesSeen.clear();
-  TypeIdentifierMap.clear();
-  TypeMapInitialized = false;
-}
-
-void DebugInfoFinder::InitializeTypeMap(const Module &M) {
-  if (!TypeMapInitialized)
-    if (NamedMDNode *CU_Nodes = M.getNamedMetadata("llvm.dbg.cu")) {
-      TypeIdentifierMap = generateDITypeIdentifierMap(CU_Nodes);
-      TypeMapInitialized = true;
-    }
-}
-
-void DebugInfoFinder::processModule(const Module &M) {
-  InitializeTypeMap(M);
-  if (NamedMDNode *CU_Nodes = M.getNamedMetadata("llvm.dbg.cu")) {
-    for (unsigned i = 0, e = CU_Nodes->getNumOperands(); i != e; ++i) {
-      auto *CU = cast<DICompileUnit>(CU_Nodes->getOperand(i));
-      addCompileUnit(CU);
-      for (auto *DIG : CU->getGlobalVariables()) {
-        if (addGlobalVariable(DIG)) {
-          processScope(DIG->getScope());
-          processType(DIG->getType().resolve(TypeIdentifierMap));
-        }
-      }
-      for (auto *SP : CU->getSubprograms())
-        processSubprogram(SP);
-      for (auto *ET : CU->getEnumTypes())
-        processType(ET);
-      for (auto *RT : CU->getRetainedTypes())
-        processType(RT);
-      for (auto *Import : CU->getImportedEntities()) {
-        auto *Entity = Import->getEntity().resolve(TypeIdentifierMap);
-        if (auto *T = dyn_cast<DIType>(Entity))
-          processType(T);
-        else if (auto *SP = dyn_cast<DISubprogram>(Entity))
-          processSubprogram(SP);
-        else if (auto *NS = dyn_cast<DINamespace>(Entity))
-          processScope(NS->getScope());
-        else if (auto *M = dyn_cast<DIModule>(Entity))
-          processScope(M->getScope());
-      }
-    }
-  }
-}
-
-void DebugInfoFinder::processLocation(const Module &M, const DILocation *Loc) {
-  if (!Loc)
-    return;
-  InitializeTypeMap(M);
-  processScope(Loc->getScope());
-  processLocation(M, Loc->getInlinedAt());
-}
-
-void DebugInfoFinder::processType(DIType *DT) {
-  if (!addType(DT))
-    return;
-  processScope(DT->getScope().resolve(TypeIdentifierMap));
-  if (auto *DCT = dyn_cast<DICompositeTypeBase>(DT)) {
-    processType(DCT->getBaseType().resolve(TypeIdentifierMap));
-    if (auto *ST = dyn_cast<DISubroutineType>(DCT)) {
-      for (DITypeRef Ref : ST->getTypeArray())
-        processType(Ref.resolve(TypeIdentifierMap));
-      return;
-    }
-    for (Metadata *D : DCT->getElements()) {
-      if (auto *T = dyn_cast<DIType>(D))
-        processType(T);
-      else if (auto *SP = dyn_cast<DISubprogram>(D))
-        processSubprogram(SP);
-    }
-  } else if (auto *DDT = dyn_cast<DIDerivedTypeBase>(DT)) {
-    processType(DDT->getBaseType().resolve(TypeIdentifierMap));
-  }
-}
-
-void DebugInfoFinder::processScope(DIScope *Scope) {
-  if (!Scope)
-    return;
-  if (auto *Ty = dyn_cast<DIType>(Scope)) {
-    processType(Ty);
-    return;
-  }
-  if (auto *CU = dyn_cast<DICompileUnit>(Scope)) {
-    addCompileUnit(CU);
-    return;
-  }
-  if (auto *SP = dyn_cast<DISubprogram>(Scope)) {
-    processSubprogram(SP);
-    return;
-  }
-  if (!addScope(Scope))
-    return;
-  if (auto *LB = dyn_cast<DILexicalBlockBase>(Scope)) {
-    processScope(LB->getScope());
-  } else if (auto *NS = dyn_cast<DINamespace>(Scope)) {
-    processScope(NS->getScope());
-  } else if (auto *M = dyn_cast<DIModule>(Scope)) {
-    processScope(M->getScope());
-  }
-}
-
-void DebugInfoFinder::processSubprogram(DISubprogram *SP) {
-  if (!addSubprogram(SP))
-    return;
-  processScope(SP->getScope().resolve(TypeIdentifierMap));
-  processType(SP->getType());
-  for (auto *Element : SP->getTemplateParams()) {
-    if (auto *TType = dyn_cast<DITemplateTypeParameter>(Element)) {
-      processType(TType->getType().resolve(TypeIdentifierMap));
-    } else if (auto *TVal = dyn_cast<DITemplateValueParameter>(Element)) {
-      processType(TVal->getType().resolve(TypeIdentifierMap));
-    }
-  }
-}
-
-void DebugInfoFinder::processDeclare(const Module &M,
-                                     const DbgDeclareInst *DDI) {
-  auto *N = dyn_cast<MDNode>(DDI->getVariable());
-  if (!N)
-    return;
-  InitializeTypeMap(M);
-
-  auto *DV = dyn_cast<DILocalVariable>(N);
-  if (!DV)
-    return;
-
-  if (!NodesSeen.insert(DV).second)
-    return;
-  processScope(DV->getScope());
-  processType(DV->getType().resolve(TypeIdentifierMap));
-}
-
-void DebugInfoFinder::processValue(const Module &M, const DbgValueInst *DVI) {
-  auto *N = dyn_cast<MDNode>(DVI->getVariable());
-  if (!N)
-    return;
-  InitializeTypeMap(M);
-
-  auto *DV = dyn_cast<DILocalVariable>(N);
-  if (!DV)
-    return;
-
-  if (!NodesSeen.insert(DV).second)
-    return;
-  processScope(DV->getScope());
-  processType(DV->getType().resolve(TypeIdentifierMap));
-}
-
-bool DebugInfoFinder::addType(DIType *DT) {
-  if (!DT)
-    return false;
-
-  if (!NodesSeen.insert(DT).second)
-    return false;
-
-  TYs.push_back(const_cast<DIType *>(DT));
-  return true;
-}
-
-bool DebugInfoFinder::addCompileUnit(DICompileUnit *CU) {
-  if (!CU)
-    return false;
-  if (!NodesSeen.insert(CU).second)
-    return false;
-
-  CUs.push_back(CU);
-  return true;
-}
-
-bool DebugInfoFinder::addGlobalVariable(DIGlobalVariable *DIG) {
-  if (!DIG)
-    return false;
-
-  if (!NodesSeen.insert(DIG).second)
-    return false;
-
-  GVs.push_back(DIG);
-  return true;
-}
-
-bool DebugInfoFinder::addSubprogram(DISubprogram *SP) {
-  if (!SP)
-    return false;
-
-  if (!NodesSeen.insert(SP).second)
-    return false;
-
-  SPs.push_back(SP);
-  return true;
-}
-
-bool DebugInfoFinder::addScope(DIScope *Scope) {
-  if (!Scope)
-    return false;
-  // FIXME: Ocaml binding generates a scope with no content, we treat it
-  // as null for now.
-  if (Scope->getNumOperands() == 0)
-    return false;
-  if (!NodesSeen.insert(Scope).second)
-    return false;
-  Scopes.push_back(Scope);
-  return true;
-}
-
-bool llvm::stripDebugInfo(Function &F) {
+bool stripDebugInfo(Function &F) {
   bool Changed = false;
   for (BasicBlock &BB : F) {
     for (Instruction &I : BB) {
@@ -324,7 +108,7 @@ bool llvm::stripDebugInfo(Function &F) {
   return Changed;
 }
 
-bool llvm::StripDebugInfo(Module &M) {
+bool StripDebugInfo(Module &M) {
   bool Changed = false;
 
   // Remove all of the calls to the debugger intrinsics, and remove them from
@@ -349,9 +133,9 @@ bool llvm::StripDebugInfo(Module &M) {
 
   for (Module::named_metadata_iterator NMI = M.named_metadata_begin(),
          NME = M.named_metadata_end(); NMI != NME;) {
-    NamedMDNode *NMD = NMI;
+    NamedMDNode *NMD = &*NMI;
     ++NMI;
-    if (NMD->getName().startswith("llvm.dbg.")) {
+    if (NMD->getName().starts_with("llvm.dbg.")) {
       NMD->eraseFromParent();
       Changed = true;
     }
@@ -366,15 +150,29 @@ bool llvm::StripDebugInfo(Module &M) {
   return Changed;
 }
 
-unsigned llvm::getDebugMetadataVersionFromModule(const Module &M) {
+unsigned getDebugMetadataVersionFromModule(const Module &M) {
   if (auto *Val = mdconst::dyn_extract_or_null<ConstantInt>(
           M.getModuleFlag("Debug Info Version")))
     return Val->getZExtValue();
   return 0;
 }
 
-DenseMap<const llvm::Function *, DISubprogram *>
-llvm::makeSubprogramMap(const Module &M) {
+// HLSL Change - begin
+bool hasDebugInfo(const Module &M) {
+  // We might just get away with checking if there's "llvm.dbg.cu",
+  // but this is more robust.
+  for (Module::const_named_metadata_iterator NMI = M.named_metadata_begin(),
+                                             NME = M.named_metadata_end();
+       NMI != NME; ++NMI) {
+    if (NMI->getName().starts_with("llvm.dbg.")) {
+      return true;
+    }
+  }
+  return false;
+}
+// HLSL Change - end
+
+DenseMap<const Function *, DISubprogram *> makeSubprogramMap(const Module &M) {
   DenseMap<const Function *, DISubprogram *> R;
 
   NamedMDNode *CU_Nodes = M.getNamedMetadata("llvm.dbg.cu");
@@ -390,3 +188,5 @@ llvm::makeSubprogramMap(const Module &M) {
   }
   return R;
 }
+
+} // namespace dxil

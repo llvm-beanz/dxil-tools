@@ -7,12 +7,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/User.h"
-#include "llvm/IR/Constant.h"
-#include "llvm/IR/GlobalValue.h"
-#include "llvm/IR/Operator.h"
+#include "dxil/IR/User.h"
+#include "dxil/IR/Constant.h"
+#include "dxil/IR/GlobalValue.h"
+#include "dxil/IR/Operator.h"
 
-namespace llvm {
+namespace dxil {
 class BasicBlock;
 
 //===----------------------------------------------------------------------===//
@@ -24,7 +24,7 @@ void User::anchor() {}
 void User::replaceUsesOfWith(Value *From, Value *To) {
   if (From == To) return;   // Duh what?
 
-  assert((!isa<Constant>(this) || isa<GlobalValue>(this)) &&
+  assert((!llvm::isa<Constant>(this) || llvm::isa<GlobalValue>(this)) &&
          "Cannot call User::replaceUsesOfWith on a constant!");
 
   for (unsigned i = 0, E = getNumOperands(); i != E; ++i)
@@ -43,10 +43,9 @@ void User::replaceUsesOfWith(Value *From, Value *To) {
 void User::allocHungoffUses(unsigned N, bool IsPhi) {
   assert(HasHungOffUses && "alloc must have hung off uses");
 
-  static_assert(AlignOf<Use>::Alignment >= AlignOf<Use::UserRef>::Alignment,
+  static_assert(alignof(Use) >= alignof(Use::UserRef),
                 "Alignment is insufficient for 'hung-off-uses' pieces");
-  static_assert(AlignOf<Use::UserRef>::Alignment >=
-                    AlignOf<BasicBlock *>::Alignment,
+  static_assert(alignof(Use::UserRef) >= alignof(BasicBlock *),
                 "Alignment is insufficient for 'hung-off-uses' pieces");
 
   // Allocate the array of Uses, followed by a pointer (with bottom bit set) to
@@ -135,6 +134,15 @@ void User::operator delete(void *Usr) {
     ::operator delete(Storage);
   }
 }
+
+// HLSL Change Starts
+void User::operator delete(void *Usr, unsigned NumUserOperands) {
+  // Fun fact: during construction Obj->NumUserOperands is overwritten
+  Use *Storage = static_cast<Use *>(Usr) - NumUserOperands;
+  Use::zap(Storage, Storage + NumUserOperands, /* Delete */ false);
+  ::operator delete(Storage);
+}
+// HLSL Change Ends
 
 //===----------------------------------------------------------------------===//
 //                             Operator Class

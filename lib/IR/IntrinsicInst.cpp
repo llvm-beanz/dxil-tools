@@ -21,11 +21,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/IntrinsicInst.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/GlobalVariable.h"
-#include "llvm/IR/Metadata.h"
+#include "dxil/IR/IntrinsicInst.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/GlobalVariable.h"
+#include "dxil/IR/Metadata.h"
 using namespace llvm;
+
+namespace dxil {
 
 //===----------------------------------------------------------------------===//
 /// DbgInfoIntrinsic - This is the common base class for debug info intrinsics
@@ -79,3 +81,5 @@ const Value *DbgValueInst::getValue() const {
 }
 
 Value *DbgValueInst::getValue() { return getValueImpl(getArgOperand(0)); }
+
+} // namespace dxil

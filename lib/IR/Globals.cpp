@@ -12,16 +12,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/GlobalValue.h"
+#include "dxil/IR/GlobalValue.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/GlobalAlias.h"
-#include "llvm/IR/GlobalVariable.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IR/Operator.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/DerivedTypes.h"
+#include "dxil/IR/GlobalAlias.h"
+#include "dxil/IR/GlobalVariable.h"
+#include "dxil/IR/Module.h"
+#include "dxil/IR/Operator.h"
 #include "llvm/Support/ErrorHandling.h"
 using namespace llvm;
+
+namespace dxil {
 
 //===----------------------------------------------------------------------===//
 //                            GlobalValue Class
@@ -178,7 +180,8 @@ GlobalVariable::GlobalVariable(Module &M, Type *Ty, bool constant,
   }
 
   if (Before)
-    Before->getParent()->getGlobalList().insert(Before, this);
+    Before->getParent()->getGlobalList().insert(Module::global_iterator(Before),
+                                                this);
   else
     M.getGlobalList().push_back(this);
 }
@@ -188,10 +191,12 @@ void GlobalVariable::setParent(Module *parent) {
 }
 
 void GlobalVariable::removeFromParent() {
+  getParent()->CallRemoveGlobalHook(this);  // HLSL Change
   getParent()->getGlobalList().remove(this);
 }
 
 void GlobalVariable::eraseFromParent() {
+  getParent()->CallRemoveGlobalHook(this);  // HLSL Change
   getParent()->getGlobalList().erase(this);
 }
 
@@ -283,3 +288,5 @@ void GlobalAlias::setAliasee(Constant *Aliasee) {
          "Alias and aliasee types should match!");
   setOperand(0, Aliasee);
 }
+
+} // namespace dxil

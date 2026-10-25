@@ -7,34 +7,35 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/Bitcode/ReaderWriter.h"
+#include "dxil/Bitcode/LLVMBitCodes.h"
+#include "dxil/Bitcode/ReaderWriter.h"
+#include "dxil/IR/AutoUpgrade.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/DebugInfo.h"
+#include "dxil/IR/DebugInfoMetadata.h"
+#include "dxil/IR/DerivedTypes.h"
+#include "dxil/IR/DiagnosticPrinter.h"
+#include "dxil/IR/GVMaterializer.h"
+#include "dxil/IR/InlineAsm.h"
+#include "dxil/IR/IntrinsicInst.h"
+#include "dxil/IR/LLVMContext.h"
+#include "dxil/IR/Module.h"
+#include "dxil/IR/OperandTraits.h"
+#include "dxil/IR/Operator.h"
+#include "dxil/IR/ValueHandle.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/Triple.h"
-#include "llvm/Bitcode/BitstreamReader.h"
-#include "llvm/Bitcode/LLVMBitCodes.h"
-#include "llvm/IR/AutoUpgrade.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DebugInfo.h"
-#include "llvm/IR/DebugInfoMetadata.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/DiagnosticPrinter.h"
-#include "llvm/IR/GVMaterializer.h"
-#include "llvm/IR/InlineAsm.h"
-#include "llvm/IR/IntrinsicInst.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IR/OperandTraits.h"
-#include "llvm/IR/Operator.h"
-#include "llvm/IR/ValueHandle.h"
-#include "llvm/Support/DataStream.h"
-#include "llvm/Support/ManagedStatic.h"
+#include "llvm/ADT/bit.h"
+#include "llvm/Bitstream/BitstreamReader.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Triple.h"
 #include <deque>
 using namespace llvm;
+
+namespace dxil {
 
 namespace {
 enum {
@@ -42,7 +43,7 @@ enum {
 };
 
 class BitcodeReaderValueList {
-  std::vector<WeakVH> ValuePtrs;
+  std::vector<WeakTrackingVH> ValuePtrs;
 
   /// As we resolve forward-referenced constants, we add information about them
   /// to this vector.  This allows us to resolve them in bulk instead of
@@ -134,7 +135,7 @@ class BitcodeReader : public GVMaterializer {
   DiagnosticHandlerFunction DiagnosticHandler;
   Module *TheModule = nullptr;
   std::unique_ptr<MemoryBuffer> Buffer;
-  std::unique_ptr<BitstreamReader> StreamFile;
+  std::optional<BitstreamBlockInfo> BlockInfo;
   BitstreamCursor Stream;
   uint64_t NextUnreadBit = 0;
   bool SeenValueSymbolTable = false;
@@ -218,20 +219,15 @@ class BitcodeReader : public GVMaterializer {
 
 public:
   std::error_code error(BitcodeError E, const Twine &Message);
-  std::error_code error(BitcodeError E);
   std::error_code error(const Twine &Message);
 
-  BitcodeReader(MemoryBuffer *Buffer, LLVMContext &Context,
-                DiagnosticHandlerFunction DiagnosticHandler);
-  BitcodeReader(LLVMContext &Context,
+  BitcodeReader(std::unique_ptr<MemoryBuffer> &&Buffer, LLVMContext &Context, // HLSL Change: unique_ptr
                 DiagnosticHandlerFunction DiagnosticHandler);
   ~BitcodeReader() override { freeState(); }
 
   std::error_code materializeForwardReferencedFunctions();
 
   void freeState();
-
-  void releaseBuffer();
 
   bool isDematerializable(const GlobalValue *GV) const override;
   std::error_code materialize(GlobalValue *GV) override;
@@ -241,8 +237,7 @@ public:
 
   /// \brief Main interface to parsing a bitcode buffer.
   /// \returns true if an error occurred.
-  std::error_code parseBitcodeInto(std::unique_ptr<DataStreamer> Streamer,
-                                   Module *M,
+  std::error_code parseBitcodeInto(Module *M,
                                    bool ShouldLazyLoadMetadata = false);
 
   /// \brief Cheap mechanism to just extract module triple
@@ -257,6 +252,8 @@ public:
   void setStripDebugInfo() override;
 
 private:
+  Expected<BitstreamEntry> advanceSkippingSubblocks();
+
   std::vector<StructType *> IdentifiedStructTypes;
   StructType *createIdentifiedStructType(LLVMContext &Context, StringRef Name);
   StructType *createIdentifiedStructType(LLVMContext &Context);
@@ -369,9 +366,7 @@ private:
   std::error_code parseMetadataAttachment(Function &F);
   ErrorOr<std::string> parseModuleTriple();
   std::error_code parseUseLists();
-  std::error_code initStream(std::unique_ptr<DataStreamer> Streamer);
   std::error_code initStreamFromBuffer();
-  std::error_code initLazyStream(std::unique_ptr<DataStreamer> Streamer);
   std::error_code findFunctionInStream(
       Function *F,
       DenseMap<Function *, uint64_t>::iterator DeferredFunctionInfoIterator);
@@ -392,10 +387,7 @@ static std::error_code error(DiagnosticHandlerFunction DiagnosticHandler,
   return EC;
 }
 
-static std::error_code error(DiagnosticHandlerFunction DiagnosticHandler,
-                             std::error_code EC) {
-  return error(DiagnosticHandler, EC, EC.message());
-}
+// HLSL Change: remove unused function
 
 static std::error_code error(DiagnosticHandlerFunction DiagnosticHandler,
                              const Twine &Message) {
@@ -404,17 +396,15 @@ static std::error_code error(DiagnosticHandlerFunction DiagnosticHandler,
 }
 
 std::error_code BitcodeReader::error(BitcodeError E, const Twine &Message) {
-  return ::error(DiagnosticHandler, make_error_code(E), Message);
+  return dxil::error(DiagnosticHandler, make_error_code(E), Message);
 }
 
 std::error_code BitcodeReader::error(const Twine &Message) {
-  return ::error(DiagnosticHandler,
-                 make_error_code(BitcodeError::CorruptedBitcode), Message);
+  return dxil::error(DiagnosticHandler,
+                     make_error_code(BitcodeError::CorruptedBitcode), Message);
 }
 
-std::error_code BitcodeReader::error(BitcodeError E) {
-  return ::error(DiagnosticHandler, make_error_code(E));
-}
+// HLSL Change: remove unused function
 
 static DiagnosticHandlerFunction getDiagHandler(DiagnosticHandlerFunction F,
                                                 LLVMContext &C) {
@@ -423,17 +413,34 @@ static DiagnosticHandlerFunction getDiagHandler(DiagnosticHandlerFunction F,
   return [&C](const DiagnosticInfo &DI) { C.diagnose(DI); };
 }
 
-BitcodeReader::BitcodeReader(MemoryBuffer *Buffer, LLVMContext &Context,
-                             DiagnosticHandlerFunction DiagnosticHandler)
-    : Context(Context),
-      DiagnosticHandler(getDiagHandler(DiagnosticHandler, Context)),
-      Buffer(Buffer), ValueList(Context), MDValueList(Context) {}
+// HLSL Change Starts
+static void ReportWarning(DiagnosticHandlerFunction F, const char *Msg) {
+  Twine tmsg(Msg);
+  BitcodeDiagnosticInfo BDI(std::error_code(), DiagnosticSeverity::DS_Warning,
+                            tmsg);
+  F(BDI);
+}
+// HLSL Change Ends
 
-BitcodeReader::BitcodeReader(LLVMContext &Context,
+Expected<BitstreamEntry> BitcodeReader::advanceSkippingSubblocks() {
+  while (true) {
+    auto Entry = Stream.advance();
+    if (!Entry)
+      return Entry.takeError();
+    if (Entry->Kind != BitstreamEntry::SubBlock)
+      return Entry;
+    if (Error Err = Stream.SkipBlock())
+      return std::move(Err);
+    ReportWarning(DiagnosticHandler, "Unrecognized subblock");
+  }
+}
+
+BitcodeReader::BitcodeReader(std::unique_ptr<MemoryBuffer> &&Buffer, LLVMContext &Context, // HLSL Change: unique_ptr
                              DiagnosticHandlerFunction DiagnosticHandler)
     : Context(Context),
       DiagnosticHandler(getDiagHandler(DiagnosticHandler, Context)),
-      Buffer(nullptr), ValueList(Context), MDValueList(Context) {}
+      Buffer(std::move(Buffer)), ValueList(Context), MDValueList(Context) {} // HLSL Change: std::move
+
 
 std::error_code BitcodeReader::materializeForwardReferencedFunctions() {
   if (WillMaterializeAllForwardRefs)
@@ -712,14 +719,13 @@ static FastMathFlags getDecodedFastMathFlags(unsigned Val) {
   return FMF;
 }
 
-static void upgradeDLLImportExportLinkage(llvm::GlobalValue *GV, unsigned Val) {
+static void upgradeDLLImportExportLinkage(GlobalValue *GV, unsigned Val) {
   switch (Val) {
   case 5: GV->setDLLStorageClass(GlobalValue::DLLImportStorageClass); break;
   case 6: GV->setDLLStorageClass(GlobalValue::DLLExportStorageClass); break;
   }
 }
 
-namespace llvm {
 namespace {
 /// \brief A class for maintaining the slot number definition
 /// as a placeholder for the actual definition for forward constants defs.
@@ -741,7 +747,7 @@ public:
   }
 
   /// Provide fast operand accessors
-  DECLARE_TRANSPARENT_OPERAND_ACCESSORS(Value);
+  DXIL_DECLARE_TRANSPARENT_OPERAND_ACCESSORS(Value);
 };
 }
 
@@ -750,8 +756,7 @@ template <>
 struct OperandTraits<ConstantPlaceHolder> :
   public FixedNumOperandTraits<ConstantPlaceHolder, 1> {
 };
-DEFINE_TRANSPARENT_OPERAND_ACCESSORS(ConstantPlaceHolder, Value)
-}
+DXIL_DEFINE_TRANSPARENT_OPERAND_ACCESSORS(ConstantPlaceHolder, Value)
 
 void BitcodeReaderValueList::assignValue(Value *V, unsigned Idx) {
   if (Idx == size()) {
@@ -762,7 +767,7 @@ void BitcodeReaderValueList::assignValue(Value *V, unsigned Idx) {
   if (Idx >= size())
     resize(Idx+1);
 
-  WeakVH &OldV = ValuePtrs[Idx];
+  WeakTrackingVH &OldV = ValuePtrs[Idx];
   if (!OldV) {
     OldV = V;
     return;
@@ -943,7 +948,7 @@ Metadata *BitcodeReaderMDValueList::getValueFwdRef(unsigned Idx) {
   ++NumFwdRefs;
 
   // Create and return a placeholder, which will later be RAUW'd.
-  Metadata *MD = MDNode::getTemporary(Context, None).release();
+  Metadata *MD = MDNode::getTemporary(Context, {}).release();
   MDValuePtrs[Idx].reset(MD);
   return MD;
 }
@@ -1024,8 +1029,8 @@ static void decodeLLVMAttributesForBitcode(AttrBuilder &B,
 }
 
 std::error_code BitcodeReader::parseAttributeBlock() {
-  if (Stream.EnterSubBlock(bitc::PARAMATTR_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::PARAMATTR_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   if (!MAttributes.empty())
     return error("Invalid multiple blocks");
@@ -1036,7 +1041,10 @@ std::error_code BitcodeReader::parseAttributeBlock() {
 
   // Read all the records.
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -1051,7 +1059,10 @@ std::error_code BitcodeReader::parseAttributeBlock() {
 
     // Read a record.
     Record.clear();
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default:  // Default behavior: ignore.
       break;
     case bitc::PARAMATTR_CODE_ENTRY_OLD: { // ENTRY: [paramidx0, attr0, ...]
@@ -1199,8 +1210,8 @@ std::error_code BitcodeReader::parseAttrKind(uint64_t Code,
 }
 
 std::error_code BitcodeReader::parseAttributeGroupBlock() {
-  if (Stream.EnterSubBlock(bitc::PARAMATTR_GROUP_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::PARAMATTR_GROUP_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   if (!MAttributeGroups.empty())
     return error("Invalid multiple blocks");
@@ -1209,7 +1220,10 @@ std::error_code BitcodeReader::parseAttributeGroupBlock() {
 
   // Read all the records.
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -1224,7 +1238,10 @@ std::error_code BitcodeReader::parseAttributeGroupBlock() {
 
     // Read a record.
     Record.clear();
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default:  // Default behavior: ignore.
       break;
     case bitc::PARAMATTR_GRP_CODE_ENTRY: { // ENTRY: [grpid, idx, a0, a1, ...]
@@ -1285,8 +1302,8 @@ std::error_code BitcodeReader::parseAttributeGroupBlock() {
 }
 
 std::error_code BitcodeReader::parseTypeTable() {
-  if (Stream.EnterSubBlock(bitc::TYPE_BLOCK_ID_NEW))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::TYPE_BLOCK_ID_NEW))
+    return error(toString(std::move(Err)));
 
   return parseTypeTableBody();
 }
@@ -1302,7 +1319,10 @@ std::error_code BitcodeReader::parseTypeTableBody() {
 
   // Read all the records for this type table.
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -1320,7 +1340,10 @@ std::error_code BitcodeReader::parseTypeTableBody() {
     // Read a record.
     Record.clear();
     Type *ResultTy = nullptr;
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default:
       return error("Invalid value");
     case bitc::TYPE_CODE_NUMENTRY: // TYPE_CODE_NUMENTRY: [numentries]
@@ -1461,7 +1484,10 @@ std::error_code BitcodeReader::parseTypeTableBody() {
         TypeList[NumRecords] = nullptr;
       } else  // Otherwise, create a new struct.
         Res = createIdentifiedStructType(Context, TypeName);
-      TypeName.clear();
+      // HLSL Change Begin - avoid name collision for dxil types.
+      bool bNameCollision = Res->getName().size() > TypeName.size();
+      //TypeName.clear();
+      // HLSL Change End.
 
       SmallVector<Type*, 8> EltTys;
       for (unsigned i = 1, e = Record.size(); i != e; ++i) {
@@ -1473,6 +1499,15 @@ std::error_code BitcodeReader::parseTypeTableBody() {
       if (EltTys.size() != Record.size()-1)
         return error("Invalid record");
       Res->setBody(EltTys, Record[0]);
+      // HLSL Change Begin - avoid name collision for dxil types.
+      if (bNameCollision) {
+        StructType *otherType = TheModule->getTypeByName(TypeName);
+        if (otherType->isLayoutIdentical(Res)) {
+          Res = otherType;
+        }
+      }
+      TypeName.clear();
+      // HLSL Change End.
       ResultTy = Res;
       break;
     }
@@ -1525,8 +1560,8 @@ std::error_code BitcodeReader::parseTypeTableBody() {
 }
 
 std::error_code BitcodeReader::parseValueSymbolTable() {
-  if (Stream.EnterSubBlock(bitc::VALUE_SYMTAB_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::VALUE_SYMTAB_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   SmallVector<uint64_t, 64> Record;
 
@@ -1535,7 +1570,10 @@ std::error_code BitcodeReader::parseValueSymbolTable() {
   // Read all the records for this value table.
   SmallString<128> ValueName;
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -1550,7 +1588,10 @@ std::error_code BitcodeReader::parseValueSymbolTable() {
 
     // Read a record.
     Record.clear();
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default:  // Default behavior: unknown type.
       break;
     case bitc::VST_CODE_ENTRY: {  // VST_ENTRY: [valueid, namechar x N]
@@ -1594,8 +1635,9 @@ std::error_code BitcodeReader::parseMetadata() {
   IsMetadataMaterialized = true;
   unsigned NextMDValueNo = MDValueList.size();
 
-  if (Stream.EnterSubBlock(bitc::METADATA_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::METADATA_BLOCK_ID))
+
+    return error(toString(std::move(Err)));
 
   SmallVector<uint64_t, 64> Record;
 
@@ -1617,7 +1659,10 @@ std::error_code BitcodeReader::parseMetadata() {
 
   // Read all the records.
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -1631,9 +1676,13 @@ std::error_code BitcodeReader::parseMetadata() {
       break;
     }
 
-    // Read a record.
     Record.clear();
-    unsigned Code = Stream.readRecord(Entry.ID, Record);
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    unsigned Code = *MaybeCode;
+
+    std::string String; // HLSL Change - Reuse buffer for loading string.
     bool IsDistinct = false;
     switch (Code) {
     default:  // Default behavior: ignore.
@@ -1642,9 +1691,15 @@ std::error_code BitcodeReader::parseMetadata() {
       // Read name of the named metadata.
       SmallString<8> Name(Record.begin(), Record.end());
       Record.clear();
-      Code = Stream.ReadCode();
+      auto MaybeCode = Stream.ReadCode();
+      if (!MaybeCode)
+        return error(toString(MaybeCode.takeError()));
+      Code = *MaybeCode;
 
-      unsigned NextBitCode = Stream.readRecord(Code, Record);
+      auto MaybeNextCode = Stream.readRecord(Code, Record);
+      if (!MaybeNextCode)
+        return error(toString(MaybeNextCode.takeError()));
+      unsigned NextBitCode = *MaybeNextCode;
       if (NextBitCode != bitc::METADATA_NAMED_NODE)
         return error("METADATA_NAME not followed by METADATA_NAMED_NODE");
 
@@ -1669,7 +1724,7 @@ std::error_code BitcodeReader::parseMetadata() {
       // If this isn't a LocalAsMetadata record, we're dropping it.  This used
       // to be legal, but there's no upgrade path.
       auto dropRecord = [&] {
-        MDValueList.assignValue(MDNode::get(Context, None), NextMDValueNo++);
+        MDValueList.assignValue(MDNode::get(Context, {}), NextMDValueNo++);
       };
       if (Record.size() != 2) {
         dropRecord();
@@ -1727,7 +1782,7 @@ std::error_code BitcodeReader::parseMetadata() {
     }
     case bitc::METADATA_DISTINCT_NODE:
       IsDistinct = true;
-      // fallthrough...
+      LLVM_FALLTHROUGH; // HLSL Change
     case bitc::METADATA_NODE: {
       SmallVector<Metadata *, 8> Elts;
       Elts.reserve(Record.size());
@@ -1990,7 +2045,7 @@ std::error_code BitcodeReader::parseMetadata() {
 
       MDValueList.assignValue(
           GET_OR_DISTINCT(DIExpression, Record[0],
-                          (Context, makeArrayRef(Record).slice(1))),
+                          (Context, ArrayRef(Record).slice(1))),
           NextMDValueNo++);
       break;
     }
@@ -2020,8 +2075,8 @@ std::error_code BitcodeReader::parseMetadata() {
       break;
     }
     case bitc::METADATA_STRING: {
-      std::string String(Record.begin(), Record.end());
-      llvm::UpgradeMDStringConstant(String);
+      String.assign(Record.begin(), Record.end());
+      UpgradeMDStringConstant(String);
       Metadata *MD = MDString::get(Context, String);
       MDValueList.assignValue(MD, NextMDValueNo++);
       break;
@@ -2049,7 +2104,7 @@ uint64_t BitcodeReader::decodeSignRotatedValue(uint64_t V) {
   if ((V & 1) == 0)
     return V >> 1;
   if (V != 1)
-    return -(V >> 1);
+    return ~(V >> 1) + 1;
   // There is no such thing as -0 with integers.  "-0" really means MININT.
   return 1ULL << 63;
 }
@@ -2149,8 +2204,8 @@ static APInt readWideAPInt(ArrayRef<uint64_t> Vals, unsigned TypeBits) {
 }
 
 std::error_code BitcodeReader::parseConstants() {
-  if (Stream.EnterSubBlock(bitc::CONSTANTS_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::CONSTANTS_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   SmallVector<uint64_t, 64> Record;
 
@@ -2158,7 +2213,10 @@ std::error_code BitcodeReader::parseConstants() {
   Type *CurTy = Type::getInt32Ty(Context);
   unsigned NextCstNo = ValueList.size();
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -2180,7 +2238,10 @@ std::error_code BitcodeReader::parseConstants() {
     // Read a record.
     Record.clear();
     Value *V = nullptr;
-    unsigned BitCode = Stream.readRecord(Entry.ID, Record);
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    unsigned BitCode = *MaybeCode;
     switch (BitCode) {
     default:  // Default behavior: unknown constant
     case bitc::CST_CODE_UNDEF:     // UNDEF
@@ -2215,27 +2276,27 @@ std::error_code BitcodeReader::parseConstants() {
       if (Record.empty())
         return error("Invalid record");
       if (CurTy->isHalfTy())
-        V = ConstantFP::get(Context, APFloat(APFloat::IEEEhalf,
+        V = ConstantFP::get(Context, APFloat(APFloat::IEEEhalf(),
                                              APInt(16, (uint16_t)Record[0])));
       else if (CurTy->isFloatTy())
-        V = ConstantFP::get(Context, APFloat(APFloat::IEEEsingle,
+        V = ConstantFP::get(Context, APFloat(APFloat::IEEEsingle(),
                                              APInt(32, (uint32_t)Record[0])));
       else if (CurTy->isDoubleTy())
-        V = ConstantFP::get(Context, APFloat(APFloat::IEEEdouble,
-                                             APInt(64, Record[0])));
+        V = ConstantFP::get(
+            Context, APFloat(APFloat::IEEEdouble(), APInt(64, Record[0])));
       else if (CurTy->isX86_FP80Ty()) {
         // Bits are not stored the same way as a normal i80 APInt, compensate.
         uint64_t Rearrange[2];
         Rearrange[0] = (Record[1] & 0xffffLL) | (Record[0] << 16);
         Rearrange[1] = Record[0] >> 48;
-        V = ConstantFP::get(Context, APFloat(APFloat::x87DoubleExtended,
+        V = ConstantFP::get(Context, APFloat(APFloat::x87DoubleExtended(),
                                              APInt(80, Rearrange)));
       } else if (CurTy->isFP128Ty())
-        V = ConstantFP::get(Context, APFloat(APFloat::IEEEquad,
-                                             APInt(128, Record)));
+        V = ConstantFP::get(Context,
+                            APFloat(APFloat::IEEEquad(), APInt(128, Record)));
       else if (CurTy->isPPC_FP128Ty())
-        V = ConstantFP::get(Context, APFloat(APFloat::PPCDoubleDouble,
-                                             APInt(128, Record)));
+        V = ConstantFP::get(
+            Context, APFloat(APFloat::PPCDoubleDouble(), APInt(128, Record)));
       else
         V = UndefValue::get(CurTy);
       break;
@@ -2311,7 +2372,8 @@ std::error_code BitcodeReader::parseConstants() {
           V = ConstantDataArray::get(Context, Elts);
       } else if (EltTy->isFloatTy()) {
         SmallVector<float, 16> Elts(Size);
-        std::transform(Record.begin(), Record.end(), Elts.begin(), BitsToFloat);
+        std::transform(Record.begin(), Record.end(), Elts.begin(),
+                       [](uint64_t V) { return bit_cast<float>(uint32_t(V)); });
         if (isa<VectorType>(CurTy))
           V = ConstantDataVector::get(Context, Elts);
         else
@@ -2319,7 +2381,7 @@ std::error_code BitcodeReader::parseConstants() {
       } else if (EltTy->isDoubleTy()) {
         SmallVector<double, 16> Elts(Size);
         std::transform(Record.begin(), Record.end(), Elts.begin(),
-                       BitsToDouble);
+                       [](uint64_t V) { return bit_cast<double>(V); });
         if (isa<VectorType>(CurTy))
           V = ConstantDataVector::get(Context, Elts);
         else
@@ -2584,7 +2646,9 @@ std::error_code BitcodeReader::parseConstants() {
             return error("Invalid ID");
           ++BBI;
         }
-        BB = BBI;
+        if (BBI == BBE)
+          return error("Invalid ID");
+        BB = &*BBI;
       } else {
         // Otherwise insert a placeholder and remember it so it can be inserted
         // when the function is parsed.
@@ -2608,13 +2672,16 @@ std::error_code BitcodeReader::parseConstants() {
 }
 
 std::error_code BitcodeReader::parseUseLists() {
-  if (Stream.EnterSubBlock(bitc::USELIST_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::USELIST_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   // Read all the records.
   SmallVector<uint64_t, 64> Record;
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -2630,12 +2697,15 @@ std::error_code BitcodeReader::parseUseLists() {
     // Read a use list record.
     Record.clear();
     bool IsBB = false;
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default:  // Default behavior: unknown type.
       break;
     case bitc::USELIST_CODE_BB:
       IsBB = true;
-      // fallthrough
+      LLVM_FALLTHROUGH; // HLSL Change
     case bitc::USELIST_CODE_DEFAULT: {
       unsigned RecordLength = Record.size();
       if (RecordLength < 3)
@@ -2679,15 +2749,16 @@ std::error_code BitcodeReader::rememberAndSkipMetadata() {
   DeferredMetadataInfo.push_back(CurBit);
 
   // Skip over the block for now.
-  if (Stream.SkipBlock())
-    return error("Invalid record");
+  if (Error Err = Stream.SkipBlock())
+    return error(toString(std::move(Err)));
   return std::error_code();
 }
 
 std::error_code BitcodeReader::materializeMetadata() {
   for (uint64_t BitPos : DeferredMetadataInfo) {
     // Move the bit stream to the saved position.
-    Stream.JumpToBit(BitPos);
+    if (Error Err = Stream.JumpToBit(BitPos))
+      return error(toString(std::move(Err)));
     if (std::error_code EC = parseMetadata())
       return EC;
   }
@@ -2712,8 +2783,8 @@ std::error_code BitcodeReader::rememberAndSkipFunctionBody() {
   DeferredFunctionInfo[Fn] = CurBit;
 
   // Skip over the function block for now.
-  if (Stream.SkipBlock())
-    return error("Invalid record");
+  if (Error Err = Stream.SkipBlock())
+    return error(toString(std::move(Err)));
   return std::error_code();
 }
 
@@ -2743,10 +2814,12 @@ std::error_code BitcodeReader::globalCleanup() {
 
 std::error_code BitcodeReader::parseModule(bool Resume,
                                            bool ShouldLazyLoadMetadata) {
-  if (Resume)
-    Stream.JumpToBit(NextUnreadBit);
-  else if (Stream.EnterSubBlock(bitc::MODULE_BLOCK_ID))
-    return error("Invalid record");
+  if (Resume) {
+    if (Error Err = Stream.JumpToBit(NextUnreadBit))
+      return error(toString(std::move(Err)));
+  } else if (Error Err = Stream.EnterSubBlock(bitc::MODULE_BLOCK_ID)) {
+    return error(toString(std::move(Err)));
+  }
 
   SmallVector<uint64_t, 64> Record;
   std::vector<std::string> SectionTable;
@@ -2754,7 +2827,10 @@ std::error_code BitcodeReader::parseModule(bool Resume,
 
   // Read all the records for this module.
   while (1) {
-    BitstreamEntry Entry = Stream.advance();
+    auto MaybeEntry = Stream.advance();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::Error:
@@ -2765,13 +2841,19 @@ std::error_code BitcodeReader::parseModule(bool Resume,
     case BitstreamEntry::SubBlock:
       switch (Entry.ID) {
       default:  // Skip unknown content.
-        if (Stream.SkipBlock())
-          return error("Invalid record");
+        if (Error Err = Stream.SkipBlock())
+          return error(toString(std::move(Err)));
+        ReportWarning(DiagnosticHandler, "Unrecognized block found"); // HLSL Change - check for skipped blocks
         break;
-      case bitc::BLOCKINFO_BLOCK_ID:
-        if (Stream.ReadBlockInfoBlock())
-          return error("Malformed block");
-        break;
+      case llvm::bitc::BLOCKINFO_BLOCK_ID: {
+        auto Info = Stream.ReadBlockInfoBlock();
+        if (!Info)
+          return error(toString(Info.takeError()));
+        if (!*Info)
+          return error("Malformed block info");
+        BlockInfo = std::move(*Info);
+        Stream.setBlockInfo(&*BlockInfo);
+      } break;
       case bitc::PARAMATTR_BLOCK_ID:
         if (std::error_code EC = parseAttributeBlock())
           return EC;
@@ -2840,7 +2922,10 @@ std::error_code BitcodeReader::parseModule(bool Resume,
 
 
     // Read a record.
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default: break;  // Default behavior, ignore unknown content.
     case bitc::MODULE_CODE_VERSION: {  // VERSION: [version#]
       if (Record.size() < 1)
@@ -3122,55 +3207,65 @@ std::error_code BitcodeReader::parseModule(bool Resume,
   }
 }
 
-std::error_code
-BitcodeReader::parseBitcodeInto(std::unique_ptr<DataStreamer> Streamer,
-                                Module *M, bool ShouldLazyLoadMetadata) {
+std::error_code BitcodeReader::parseBitcodeInto(Module *M,
+                                                bool ShouldLazyLoadMetadata) {
   TheModule = M;
 
-  if (std::error_code EC = initStream(std::move(Streamer)))
+  if (std::error_code EC = initStreamFromBuffer())
     return EC;
 
   // Sniff for the signature.
-  if (Stream.Read(8) != 'B' ||
-      Stream.Read(8) != 'C' ||
-      Stream.Read(4) != 0x0 ||
-      Stream.Read(4) != 0xC ||
-      Stream.Read(4) != 0xE ||
-      Stream.Read(4) != 0xD)
+  auto Signature = Stream.Read(32);
+  if (!Signature)
+    return error(toString(Signature.takeError()));
+  if (*Signature != 0xDEC04342)
     return error("Invalid bitcode signature");
 
   // We expect a number of well-defined blocks, though we don't necessarily
   // need to understand them all.
   while (1) {
     if (Stream.AtEndOfStream()) {
-      // We didn't really read a proper Module.
       return error("Malformed IR file");
     }
 
-    BitstreamEntry Entry =
-      Stream.advance(BitstreamCursor::AF_DontAutoprocessAbbrevs);
+    auto MaybeEntry =
+        Stream.advance(BitstreamCursor::AF_DontAutoprocessAbbrevs);
+
+    if (!MaybeEntry)
+
+      return error(toString(MaybeEntry.takeError()));
+
+    BitstreamEntry Entry = *MaybeEntry;
 
     if (Entry.Kind != BitstreamEntry::SubBlock)
       return error("Malformed block");
 
-    if (Entry.ID == bitc::MODULE_BLOCK_ID)
+    // HLSL Change - process the complete stream.
+    if (Entry.ID == bitc::MODULE_BLOCK_ID) {
       return parseModule(false, ShouldLazyLoadMetadata);
-
-    if (Stream.SkipBlock())
-      return error("Invalid record");
+    }
+    else {
+      ReportWarning(DiagnosticHandler, "Unrecognized block found");
+      if (Error Err = Stream.SkipBlock())
+        return error(toString(std::move(Err)));
+    }
+    // HLSL Change Ends - process the complete stream.
   }
 }
 
 ErrorOr<std::string> BitcodeReader::parseModuleTriple() {
-  if (Stream.EnterSubBlock(bitc::MODULE_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::MODULE_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   SmallVector<uint64_t, 64> Record;
 
   std::string Triple;
   // Read all the records for this module.
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -3184,7 +3279,10 @@ ErrorOr<std::string> BitcodeReader::parseModuleTriple() {
     }
 
     // Read a record.
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default: break;  // Default behavior, ignore unknown content.
     case bitc::MODULE_CODE_TRIPLE: {  // TRIPLE: [strchr x N]
       std::string S;
@@ -3200,22 +3298,23 @@ ErrorOr<std::string> BitcodeReader::parseModuleTriple() {
 }
 
 ErrorOr<std::string> BitcodeReader::parseTriple() {
-  if (std::error_code EC = initStream(nullptr))
+  if (std::error_code EC = initStreamFromBuffer())
     return EC;
 
   // Sniff for the signature.
-  if (Stream.Read(8) != 'B' ||
-      Stream.Read(8) != 'C' ||
-      Stream.Read(4) != 0x0 ||
-      Stream.Read(4) != 0xC ||
-      Stream.Read(4) != 0xE ||
-      Stream.Read(4) != 0xD)
+  auto Signature = Stream.Read(32);
+  if (!Signature)
+    return error(toString(Signature.takeError()));
+  if (*Signature != 0xDEC04342)
     return error("Invalid bitcode signature");
 
   // We expect a number of well-defined blocks, though we don't necessarily
   // need to understand them all.
   while (1) {
-    BitstreamEntry Entry = Stream.advance();
+    auto MaybeEntry = Stream.advance();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::Error:
@@ -3228,12 +3327,14 @@ ErrorOr<std::string> BitcodeReader::parseTriple() {
         return parseModuleTriple();
 
       // Ignore other sub-blocks.
-      if (Stream.SkipBlock())
-        return error("Malformed block");
+      if (Error Err = Stream.SkipBlock())
+        return error(toString(std::move(Err)));
+      ReportWarning(DiagnosticHandler, "Unrecognized block found");
       continue;
 
     case BitstreamEntry::Record:
-      Stream.skipRecord(Entry.ID);
+      if (auto Code = Stream.skipRecord(Entry.ID); !Code)
+        return error(toString(Code.takeError()));
       continue;
     }
   }
@@ -3241,12 +3342,15 @@ ErrorOr<std::string> BitcodeReader::parseTriple() {
 
 /// Parse metadata attachments.
 std::error_code BitcodeReader::parseMetadataAttachment(Function &F) {
-  if (Stream.EnterSubBlock(bitc::METADATA_ATTACHMENT_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::METADATA_ATTACHMENT_ID))
+    return error(toString(std::move(Err)));
 
   SmallVector<uint64_t, 64> Record;
   while (1) {
-    BitstreamEntry Entry = Stream.advanceSkippingSubblocks();
+    auto MaybeEntry = advanceSkippingSubblocks();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::SubBlock: // Handled for us already.
@@ -3261,7 +3365,10 @@ std::error_code BitcodeReader::parseMetadataAttachment(Function &F) {
 
     // Read a metadata attachment record.
     Record.clear();
-    switch (Stream.readRecord(Entry.ID, Record)) {
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    switch (*MaybeCode) {
     default:  // Default behavior: ignore.
       break;
     case bitc::METADATA_ATTACHMENT: {
@@ -3319,8 +3426,8 @@ static std::error_code typeCheckLoadStoreInst(DiagnosticHandlerFunction DH,
 
 /// Lazily parse the specified function body block.
 std::error_code BitcodeReader::parseFunctionBody(Function *F) {
-  if (Stream.EnterSubBlock(bitc::FUNCTION_BLOCK_ID))
-    return error("Invalid record");
+  if (Error Err = Stream.EnterSubBlock(bitc::FUNCTION_BLOCK_ID))
+    return error(toString(std::move(Err)));
 
   InstructionList.clear();
   unsigned ModuleValueListSize = ValueList.size();
@@ -3328,7 +3435,7 @@ std::error_code BitcodeReader::parseFunctionBody(Function *F) {
 
   // Add all the function arguments to the value table.
   for(Function::arg_iterator I = F->arg_begin(), E = F->arg_end(); I != E; ++I)
-    ValueList.push_back(I);
+    ValueList.push_back(&*I);
 
   unsigned NextValueNo = ValueList.size();
   BasicBlock *CurBB = nullptr;
@@ -3347,7 +3454,10 @@ std::error_code BitcodeReader::parseFunctionBody(Function *F) {
   // Read all the records.
   SmallVector<uint64_t, 64> Record;
   while (1) {
-    BitstreamEntry Entry = Stream.advance();
+    auto MaybeEntry = Stream.advance();
+    if (!MaybeEntry)
+      return error(toString(MaybeEntry.takeError()));
+    BitstreamEntry Entry = *MaybeEntry;
 
     switch (Entry.Kind) {
     case BitstreamEntry::Error:
@@ -3358,8 +3468,9 @@ std::error_code BitcodeReader::parseFunctionBody(Function *F) {
     case BitstreamEntry::SubBlock:
       switch (Entry.ID) {
       default:  // Skip unknown content.
-        if (Stream.SkipBlock())
-          return error("Invalid record");
+        if (Error Err = Stream.SkipBlock())
+          return error(toString(std::move(Err)));
+        ReportWarning(DiagnosticHandler, "Unrecognized block found");
         break;
       case bitc::CONSTANTS_BLOCK_ID:
         if (std::error_code EC = parseConstants())
@@ -3393,7 +3504,10 @@ std::error_code BitcodeReader::parseFunctionBody(Function *F) {
     // Read a record.
     Record.clear();
     Instruction *I = nullptr;
-    unsigned BitCode = Stream.readRecord(Entry.ID, Record);
+    auto MaybeCode = Stream.readRecord(Entry.ID, Record);
+    if (!MaybeCode)
+      return error(toString(MaybeCode.takeError()));
+    unsigned BitCode = *MaybeCode;
     switch (BitCode) {
     default: // Default behavior: reject
       return error("Invalid value");
@@ -3843,7 +3957,7 @@ std::error_code BitcodeReader::parseFunctionBody(Function *F) {
             unsigned ActiveWords = 1;
             if (ValueBitWidth > 64)
               ActiveWords = Record[CurIdx++];
-            Low = readWideAPInt(makeArrayRef(&Record[CurIdx], ActiveWords),
+            Low = readWideAPInt(ArrayRef(&Record[CurIdx], ActiveWords),
                                 ValueBitWidth);
             CurIdx += ActiveWords;
 
@@ -3851,8 +3965,8 @@ std::error_code BitcodeReader::parseFunctionBody(Function *F) {
               ActiveWords = 1;
               if (ValueBitWidth > 64)
                 ActiveWords = Record[CurIdx++];
-              APInt High = readWideAPInt(
-                  makeArrayRef(&Record[CurIdx], ActiveWords), ValueBitWidth);
+              APInt High = readWideAPInt(ArrayRef(&Record[CurIdx], ActiveWords),
+                                         ValueBitWidth);
               CurIdx += ActiveWords;
 
               // FIXME: It is not clear whether values in the range should be
@@ -4445,8 +4559,6 @@ std::error_code BitcodeReader::findFunctionInStream(
 // GVMaterializer implementation
 //===----------------------------------------------------------------------===//
 
-void BitcodeReader::releaseBuffer() { Buffer.release(); }
-
 std::error_code BitcodeReader::materialize(GlobalValue *GV) {
   if (std::error_code EC = materializeMetadata())
     return EC;
@@ -4465,7 +4577,8 @@ std::error_code BitcodeReader::materialize(GlobalValue *GV) {
       return EC;
 
   // Move the bit stream to the saved position of the deferred function body.
-  Stream.JumpToBit(DFII->second);
+  if (Error Err = Stream.JumpToBit(DFII->second))
+    return error(toString(std::move(Err)));
 
   if (std::error_code EC = parseFunctionBody(F))
     return EC;
@@ -4529,14 +4642,15 @@ std::error_code BitcodeReader::materializeModule(Module *M) {
   // disk.
   for (Module::iterator F = TheModule->begin(), E = TheModule->end();
        F != E; ++F) {
-    if (std::error_code EC = materialize(F))
+    if (std::error_code EC = materialize(&*F))
       return EC;
   }
   // At this point, if there are any function bodies, the current bit is
   // pointing to the END_BLOCK record after them. Now make sure the rest
   // of the bits in the module have been read.
   if (NextUnreadBit)
-    parseModule(true);
+    if (std::error_code EC = parseModule(true))
+      return EC;
 
   // Check that all block address forward references got resolved (as we
   // promised above).
@@ -4562,6 +4676,8 @@ std::error_code BitcodeReader::materializeModule(Module *M) {
     UpgradeInstWithTBAATag(InstsWithTBAATag[I]);
 
   UpgradeDebugInfo(*M);
+
+
   return std::error_code();
 }
 
@@ -4569,19 +4685,12 @@ std::vector<StructType *> BitcodeReader::getIdentifiedStructTypes() const {
   return IdentifiedStructTypes;
 }
 
-std::error_code
-BitcodeReader::initStream(std::unique_ptr<DataStreamer> Streamer) {
-  if (Streamer)
-    return initLazyStream(std::move(Streamer));
-  return initStreamFromBuffer();
-}
-
 std::error_code BitcodeReader::initStreamFromBuffer() {
   const unsigned char *BufPtr = (const unsigned char*)Buffer->getBufferStart();
   const unsigned char *BufEnd = BufPtr+Buffer->getBufferSize();
 
   if (Buffer->getBufferSize() & 3)
-    return error("Invalid bitcode signature");
+    return error("Invalid bitcode size"); // HLSL Change - bitcode size is the problem, not the signature per se
 
   // If we have a wrapper header, parse it and ignore the non-bc file contents.
   // The magic number is 0x0B17C0DE stored in little endian.
@@ -4589,44 +4698,14 @@ std::error_code BitcodeReader::initStreamFromBuffer() {
     if (SkipBitcodeWrapperHeader(BufPtr, BufEnd, true))
       return error("Invalid bitcode wrapper header");
 
-  StreamFile.reset(new BitstreamReader(BufPtr, BufEnd));
-  Stream.init(&*StreamFile);
+  Stream = BitstreamCursor(ArrayRef(BufPtr, BufEnd));
 
-  return std::error_code();
-}
-
-std::error_code
-BitcodeReader::initLazyStream(std::unique_ptr<DataStreamer> Streamer) {
-  // Check and strip off the bitcode wrapper; BitstreamReader expects never to
-  // see it.
-  auto OwnedBytes =
-      llvm::make_unique<StreamingMemoryObject>(std::move(Streamer));
-  StreamingMemoryObject &Bytes = *OwnedBytes;
-  StreamFile = llvm::make_unique<BitstreamReader>(std::move(OwnedBytes));
-  Stream.init(&*StreamFile);
-
-  unsigned char buf[16];
-  if (Bytes.readBytes(buf, 16, 0) != 16)
-    return error("Invalid bitcode signature");
-
-  if (!isBitcode(buf, buf + 16))
-    return error("Invalid bitcode signature");
-
-  if (isBitcodeWrapper(buf, buf + 4)) {
-    const unsigned char *bitcodeStart = buf;
-    const unsigned char *bitcodeEnd = buf + 16;
-    SkipBitcodeWrapperHeader(bitcodeStart, bitcodeEnd, false);
-    Bytes.dropLeadingBytes(bitcodeStart - buf);
-    Bytes.setKnownObjectSize(bitcodeEnd - bitcodeStart);
-  }
   return std::error_code();
 }
 
 namespace {
 class BitcodeErrorCategoryType : public std::error_category {
-  const char *name() const LLVM_NOEXCEPT override {
-    return "llvm.bitcode";
-  }
+  const char *name() const noexcept override { return "llvm.bitcode"; }
   std::string message(int IE) const override {
     BitcodeError E = static_cast<BitcodeError>(IE);
     switch (E) {
@@ -4640,10 +4719,10 @@ class BitcodeErrorCategoryType : public std::error_category {
 };
 }
 
-static ManagedStatic<BitcodeErrorCategoryType> ErrorCategory;
+static BitcodeErrorCategoryType g_ErrorCategory; // HLSL Change - not a ManagedStatic
 
-const std::error_category &llvm::BitcodeErrorCategory() {
-  return *ErrorCategory;
+const std::error_category &BitcodeErrorCategory() {
+  return g_ErrorCategory; // HLSL Change - simple global
 }
 
 //===----------------------------------------------------------------------===//
@@ -4651,30 +4730,27 @@ const std::error_category &llvm::BitcodeErrorCategory() {
 //===----------------------------------------------------------------------===//
 
 static ErrorOr<std::unique_ptr<Module>>
-getBitcodeModuleImpl(std::unique_ptr<DataStreamer> Streamer, StringRef Name,
-                     BitcodeReader *R, LLVMContext &Context,
+getBitcodeModuleImpl(StringRef Name, std::unique_ptr<BitcodeReader> RPtr,
+                     LLVMContext &Context, // HLSL Change: unique_ptr
                      bool MaterializeAll, bool ShouldLazyLoadMetadata) {
-  std::unique_ptr<Module> M = make_unique<Module>(Name, Context);
+  std::unique_ptr<Module> M = std::make_unique<Module>(Name, Context);
+  // HLSL Change Begin: Transfer ownership of R to M, but keep a raw pointer
+  BitcodeReader* R = RPtr.release();
   M->setMaterializer(R);
-
-  auto cleanupOnError = [&](std::error_code EC) {
-    R->releaseBuffer(); // Never take ownership on error.
-    return EC;
-  };
+  // HLSL Change End
 
   // Delay parsing Metadata if ShouldLazyLoadMetadata is true.
-  if (std::error_code EC = R->parseBitcodeInto(std::move(Streamer), M.get(),
-                                               ShouldLazyLoadMetadata))
-    return cleanupOnError(EC);
+  if (std::error_code EC = R->parseBitcodeInto(M.get(), ShouldLazyLoadMetadata))
+    return EC; // HLSL Change: Correct memory management of BitcodeReader.buffer
 
   if (MaterializeAll) {
     // Read in the entire module, and destroy the BitcodeReader.
     if (std::error_code EC = M->materializeAllPermanently())
-      return cleanupOnError(EC);
+      return EC; // HLSL Change: Correct memory management of BitcodeReader.buffer
   } else {
     // Resolve forward references from blockaddresses.
     if (std::error_code EC = R->materializeForwardReferencedFunctions())
-      return cleanupOnError(EC);
+      return EC; // HLSL Change: Correct memory management of BitcodeReader.buffer
   }
   return std::move(M);
 }
@@ -4692,54 +4768,42 @@ getLazyBitcodeModuleImpl(std::unique_ptr<MemoryBuffer> &&Buffer,
                          LLVMContext &Context, bool MaterializeAll,
                          DiagnosticHandlerFunction DiagnosticHandler,
                          bool ShouldLazyLoadMetadata = false) {
-  BitcodeReader *R =
-      new BitcodeReader(Buffer.get(), Context, DiagnosticHandler);
+  StringRef BufferIdentifier = Buffer->getBufferIdentifier();
+  std::unique_ptr<BitcodeReader> R = std::make_unique<BitcodeReader>(
+      std::move(Buffer), Context, DiagnosticHandler);
 
-  ErrorOr<std::unique_ptr<Module>> Ret =
-      getBitcodeModuleImpl(nullptr, Buffer->getBufferIdentifier(), R, Context,
-                           MaterializeAll, ShouldLazyLoadMetadata);
-  if (!Ret)
-    return Ret;
-
-  Buffer.release(); // The BitcodeReader owns it now.
-  return Ret;
+  return getBitcodeModuleImpl(BufferIdentifier, std::move(R), Context,
+                              MaterializeAll, ShouldLazyLoadMetadata);
 }
 
-ErrorOr<std::unique_ptr<Module>> llvm::getLazyBitcodeModule(
+ErrorOr<std::unique_ptr<Module>> getLazyBitcodeModule(
     std::unique_ptr<MemoryBuffer> &&Buffer, LLVMContext &Context,
     DiagnosticHandlerFunction DiagnosticHandler, bool ShouldLazyLoadMetadata) {
   return getLazyBitcodeModuleImpl(std::move(Buffer), Context, false,
                                   DiagnosticHandler, ShouldLazyLoadMetadata);
 }
 
-ErrorOr<std::unique_ptr<Module>> llvm::getStreamedBitcodeModule(
-    StringRef Name, std::unique_ptr<DataStreamer> Streamer,
-    LLVMContext &Context, DiagnosticHandlerFunction DiagnosticHandler) {
-  std::unique_ptr<Module> M = make_unique<Module>(Name, Context);
-  BitcodeReader *R = new BitcodeReader(Context, DiagnosticHandler);
-
-  return getBitcodeModuleImpl(std::move(Streamer), Name, R, Context, false,
-                              false);
-}
-
 ErrorOr<std::unique_ptr<Module>>
-llvm::parseBitcodeFile(MemoryBufferRef Buffer, LLVMContext &Context,
-                       DiagnosticHandlerFunction DiagnosticHandler) {
+parseBitcodeFile(MemoryBufferRef Buffer, LLVMContext &Context,
+                 DiagnosticHandlerFunction DiagnosticHandler) {
   std::unique_ptr<MemoryBuffer> Buf = MemoryBuffer::getMemBuffer(Buffer, false);
   return getLazyBitcodeModuleImpl(std::move(Buf), Context, true,
-                                  DiagnosticHandler);
+                                  DiagnosticHandler, false);
   // TODO: Restore the use-lists to the in-memory state when the bitcode was
   // written.  We must defer until the Module has been fully materialized.
 }
 
 std::string
-llvm::getBitcodeTargetTriple(MemoryBufferRef Buffer, LLVMContext &Context,
-                             DiagnosticHandlerFunction DiagnosticHandler) {
+getBitcodeTargetTriple(MemoryBufferRef Buffer, LLVMContext &Context,
+                       DiagnosticHandlerFunction DiagnosticHandler) {
   std::unique_ptr<MemoryBuffer> Buf = MemoryBuffer::getMemBuffer(Buffer, false);
-  auto R = llvm::make_unique<BitcodeReader>(Buf.release(), Context,
-                                            DiagnosticHandler);
+  auto R = std::make_unique<BitcodeReader>(std::move(Buf),
+                                           Context, // HLSL Change: std::move
+                                           DiagnosticHandler);
   ErrorOr<std::string> Triple = R->parseTriple();
   if (Triple.getError())
     return "";
   return Triple.get();
 }
+
+} // namespace dxil

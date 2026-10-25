@@ -7,12 +7,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/Use.h"
-#include "llvm/IR/User.h"
-#include "llvm/IR/Value.h"
+#include "dxil/IR/Use.h"
+#include "dxil/IR/User.h"
+#include "dxil/IR/Value.h"
 #include <new>
 
-namespace llvm {
+namespace dxil {
 
 void Use::swap(Use &RHS) {
   if (Val == RHS.Val)

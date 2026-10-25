@@ -11,23 +11,25 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/Metadata.h"
+#include "dxil/IR/Metadata.h"
 #include "LLVMContextImpl.h"
 #include "MetadataImpl.h"
 #include "SymbolTableListTraitsImpl.h"
+#include "dxil/IR/DebugInfoMetadata.h"
+#include "dxil/IR/Instruction.h"
+#include "dxil/IR/LLVMContext.h"
+#include "dxil/IR/Module.h"
+#include "dxil/IR/ValueHandle.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/IR/ConstantRange.h"
-#include "llvm/IR/DebugInfoMetadata.h"
-#include "llvm/IR/Instruction.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IR/ValueHandle.h"
 
 using namespace llvm;
+
+namespace dxil {
 
 MetadataAsValue::MetadataAsValue(Type *Ty, Metadata *MD)
     : Value(Ty, MetadataAsValueVal), MD(MD) {
@@ -54,7 +56,7 @@ static Metadata *canonicalizeMetadataForValue(LLVMContext &Context,
                                               Metadata *MD) {
   if (!MD)
     // !{}
-    return MDNode::get(Context, None);
+    return MDNode::get(Context, {});
 
   // Return early if this isn't a single-operand MDNode.
   auto *N = dyn_cast<MDNode>(MD);
@@ -63,7 +65,7 @@ static Metadata *canonicalizeMetadataForValue(LLVMContext &Context,
 
   if (!N->getOperand(0))
     // !{}
-    return MDNode::get(Context, None);
+    return MDNode::get(Context, {});
 
   if (auto *C = dyn_cast<ConstantAsMetadata>(N->getOperand(0)))
     // Look through the MDNode.
@@ -134,7 +136,7 @@ void ReplaceableMetadataImpl::addRef(void *Ref, OwnerTy Owner) {
 void ReplaceableMetadataImpl::dropRef(void *Ref) {
   bool WasErased = UseMap.erase(Ref);
   (void)WasErased;
-  assert(WasErased && "Expected to drop a reference");
+  // assert(WasErased && "Expected to drop a reference"); // HLSL Change - not while cleaning up OOM
 }
 
 void ReplaceableMetadataImpl::moveRef(void *Ref, void *New,
@@ -186,19 +188,19 @@ void ReplaceableMetadataImpl::replaceAllUsesWith(Metadata *MD) {
     }
 
     // Check for MetadataAsValue.
-    if (Owner.is<MetadataAsValue *>()) {
-      Owner.get<MetadataAsValue *>()->handleChangedMetadata(MD);
+    if (llvm::isa<MetadataAsValue *>(Owner)) {
+      llvm::cast<MetadataAsValue *>(Owner)->handleChangedMetadata(MD);
       continue;
     }
 
     // There's a Metadata owner -- dispatch.
-    Metadata *OwnerMD = Owner.get<Metadata *>();
+    Metadata *OwnerMD = llvm::cast<Metadata *>(Owner);
     switch (OwnerMD->getMetadataID()) {
 #define HANDLE_METADATA_LEAF(CLASS)                                            \
   case Metadata::CLASS##Kind:                                                  \
     cast<CLASS>(OwnerMD)->handleChangedOperand(Pair.first, MD);                \
     continue;
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
     default:
       llvm_unreachable("Invalid metadata subclass");
     }
@@ -226,11 +228,11 @@ void ReplaceableMetadataImpl::resolveAllUses(bool ResolveUsers) {
     auto Owner = Pair.second.first;
     if (!Owner)
       continue;
-    if (Owner.is<MetadataAsValue *>())
+    if (llvm::isa<MetadataAsValue *>(Owner))
       continue;
 
     // Resolve MDNodes that point at this.
-    auto *OwnerMD = dyn_cast<MDNode>(Owner.get<Metadata *>());
+    auto *OwnerMD = dyn_cast<MDNode>(llvm::cast<Metadata *>(Owner));
     if (!OwnerMD)
       continue;
     if (OwnerMD->isResolved())
@@ -283,12 +285,12 @@ void ValueAsMetadata::handleDeletion(Value *V) {
 
   // Remove old entry from the map.
   ValueAsMetadata *MD = I->second;
-  assert(MD && "Expected valid metadata");
-  assert(MD->getValue() == V && "Expected valid mapping");
+  // assert(MD && "Expected valid metadata"); // HLSL Change - MD might be nullptr under OOM
+  // assert(MD->getValue() == V && "Expected valid mapping"); // HLSL Change - MD might be nullptr under OOM
   Store.erase(I);
 
   // Delete the metadata.
-  MD->replaceAllUsesWith(nullptr);
+  if (MD) MD->replaceAllUsesWith(nullptr); // HLSL Change - MD might be nullptr under OOM
   delete MD;
 }
 
@@ -359,22 +361,14 @@ void ValueAsMetadata::handleRAUW(Value *From, Value *To) {
 
 MDString *MDString::get(LLVMContext &Context, StringRef Str) {
   auto &Store = Context.pImpl->MDStringCache;
-  auto I = Store.find(Str);
-  if (I != Store.end())
-    return &I->second;
-
-  auto *Entry =
-      StringMapEntry<MDString>::Create(Str, Store.getAllocator(), MDString());
-  bool WasInserted = Store.insert(Entry);
-  (void)WasInserted;
-  assert(WasInserted && "Expected entry to be inserted");
-  Entry->second.Entry = Entry;
-  return &Entry->second;
+  auto &Entry = *Store.try_emplace(Str).first;
+  Entry.second.Entry = &Entry;
+  return &Entry.second;
 }
 
 StringRef MDString::getString() const {
   assert(Entry && "Expected to find string map entry");
-  return Entry->first();
+  return Entry->getKey();
 }
 
 //===----------------------------------------------------------------------===//
@@ -385,15 +379,15 @@ StringRef MDString::getString() const {
 // prepended to them.
 #define HANDLE_MDNODE_LEAF(CLASS)                                              \
   static_assert(                                                               \
-      llvm::AlignOf<uint64_t>::Alignment >= llvm::AlignOf<CLASS>::Alignment,   \
+      alignof(uint64_t) >= alignof(CLASS),                                     \
       "Alignment is insufficient after objects prepended to " #CLASS);
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
 
 void *MDNode::operator new(size_t Size, unsigned NumOps) {
   size_t OpSize = NumOps * sizeof(MDOperand);
   // uint64_t is the most aligned type we need support (ensured by static_assert
   // above)
-  OpSize = RoundUpToAlignment(OpSize, llvm::alignOf<uint64_t>());
+  OpSize = llvm::alignTo(OpSize, alignof(uint64_t));
   void *Ptr = reinterpret_cast<char *>(::operator new(OpSize + Size)) + OpSize;
   MDOperand *O = static_cast<MDOperand *>(Ptr);
   for (MDOperand *E = O - NumOps; O != E; --O)
@@ -404,7 +398,7 @@ void *MDNode::operator new(size_t Size, unsigned NumOps) {
 void MDNode::operator delete(void *Mem) {
   MDNode *N = static_cast<MDNode *>(Mem);
   size_t OpSize = N->NumOperands * sizeof(MDOperand);
-  OpSize = RoundUpToAlignment(OpSize, llvm::alignOf<uint64_t>());
+  OpSize = llvm::alignTo(OpSize, alignof(uint64_t));
 
   MDOperand *O = static_cast<MDOperand *>(Mem);
   for (MDOperand *E = O - N->NumOperands; O != E; --O)
@@ -431,7 +425,8 @@ MDNode::MDNode(LLVMContext &Context, unsigned ID, StorageType Storage,
     if (!countUnresolvedOperands())
       return;
 
-  this->Context.makeReplaceable(make_unique<ReplaceableMetadataImpl>(Context));
+  this->Context.makeReplaceable(
+      std::make_unique<ReplaceableMetadataImpl>(Context));
 }
 
 TempMDNode MDNode::clone() const {
@@ -441,7 +436,7 @@ TempMDNode MDNode::clone() const {
 #define HANDLE_MDNODE_LEAF(CLASS)                                              \
   case CLASS##Kind:                                                            \
     return cast<CLASS>(this)->cloneImpl();
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
   }
 }
 
@@ -640,7 +635,7 @@ void MDNode::deleteAsSubclass() {
   case CLASS##Kind:                                                            \
     delete cast<CLASS>(this);                                                  \
     break;
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
   }
 }
 
@@ -680,7 +675,7 @@ MDNode *MDNode::uniquify() {
     dispatchRecalculateHash(SubclassThis, ShouldRecalculateHash);              \
     return uniquifyImpl(SubclassThis, getContext().pImpl->CLASS##s);           \
   }
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
   }
 }
 
@@ -692,7 +687,7 @@ void MDNode::eraseFromStore() {
   case CLASS##Kind:                                                            \
     getContext().pImpl->CLASS##s.erase(cast<CLASS>(this));                     \
     break;
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
   }
 }
 
@@ -734,7 +729,7 @@ void MDNode::storeDistinctInContext() {
     dispatchResetHash(cast<CLASS>(this), ShouldResetHash);                     \
     break;                                                                     \
   }
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
   }
 
   getContext().pImpl->DistinctMDNodes.insert(this);
@@ -1042,7 +1037,12 @@ void Instruction::setMetadata(StringRef Kind, MDNode *Node) {
 }
 
 MDNode *Instruction::getMetadataImpl(StringRef Kind) const {
-  return getMetadataImpl(getContext().getMDKindID(Kind));
+  unsigned KindID = 0;
+  // Calling special function to check for existence of string id,
+  // so it doesn't get instantiated in the context.
+  if (getContext().findMDKindID(Kind, &KindID))
+    return getMetadataImpl(KindID);
+  return nullptr;
 }
 
 void Instruction::dropUnknownMetadata(ArrayRef<unsigned> KnownIDs) {
@@ -1251,3 +1251,5 @@ void Function::clearMetadata() {
   getContext().pImpl->FunctionMetadata.erase(this);
   setHasMetadataHashEntry(false);
 }
+
+} // namespace dxil

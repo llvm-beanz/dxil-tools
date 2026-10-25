@@ -11,25 +11,24 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/Module.h"
+#include "dxil/IR/Module.h"
 #include "SymbolTableListTraitsImpl.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/GVMaterializer.h"
-#include "llvm/IR/InstrTypes.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/TypeFinder.h"
-#include "llvm/Support/Dwarf.h"
-#include "llvm/Support/Path.h"
-#include "llvm/Support/RandomNumberGenerator.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/DerivedTypes.h"
+#include "dxil/IR/GVMaterializer.h"
+#include "dxil/IR/InstrTypes.h"
+#include "dxil/IR/LLVMContext.h"
+#include "dxil/IR/TypeFinder.h"
 #include <algorithm>
 #include <cstdarg>
 #include <cstdlib>
 using namespace llvm;
+
+namespace dxil {
 
 //===----------------------------------------------------------------------===//
 // Methods to implement the globals and functions lists.
@@ -37,22 +36,29 @@ using namespace llvm;
 
 // Explicit instantiations of SymbolTableListTraits since some of the methods
 // are not in the public header file.
-template class llvm::SymbolTableListTraits<Function, Module>;
-template class llvm::SymbolTableListTraits<GlobalVariable, Module>;
-template class llvm::SymbolTableListTraits<GlobalAlias, Module>;
+template class SymbolTableListTraits<Function, Module>;
+template class SymbolTableListTraits<GlobalVariable, Module>;
+template class SymbolTableListTraits<GlobalAlias, Module>;
 
 //===----------------------------------------------------------------------===//
 // Primitive Module methods.
 //
 
 Module::Module(StringRef MID, LLVMContext &C)
-    : Context(C), Materializer(), ModuleID(MID), DL("") {
-  ValSymTab = new ValueSymbolTable();
-  NamedMDSymTab = new StringMap<NamedMDNode *>();
+    : Context(C), Materializer(), ModuleID(MID.str()), DL("") {
+  // HLSL Change - use unique_ptr to avoid leaks
+  std::unique_ptr<ValueSymbolTable> ValSymTabPtr(new ValueSymbolTable());
+  std::unique_ptr<StringMap<NamedMDNode *> > NamedMDSymTabPtr(new StringMap<NamedMDNode *>());
   Context.addModule(this);
+  ValSymTab = ValSymTabPtr.release();
+  NamedMDSymTab = NamedMDSymTabPtr.release();
 }
 
 Module::~Module() {
+  // HLSL Change Starts
+  ResetHLModule();
+  ResetDxilModule();
+  // HLSL Change Ends
   Context.removeModule(this);
   dropAllReferences();
   GlobalList.clear();
@@ -62,25 +68,6 @@ Module::~Module() {
   delete ValSymTab;
   delete static_cast<StringMap<NamedMDNode *> *>(NamedMDSymTab);
 }
-
-RandomNumberGenerator *Module::createRNG(const Pass* P) const {
-  SmallString<32> Salt(P->getPassName());
-
-  // This RNG is guaranteed to produce the same random stream only
-  // when the Module ID and thus the input filename is the same. This
-  // might be problematic if the input filename extension changes
-  // (e.g. from .c to .bc or .ll).
-  //
-  // We could store this salt in NamedMetadata, but this would make
-  // the parameter non-const. This would unfortunately make this
-  // interface unusable by any Machine passes, since they only have a
-  // const reference to their IR Module. Alternatively we can always
-  // store salt metadata from the Module constructor.
-  Salt += sys::path::filename(getModuleIdentifier());
-
-  return new RandomNumberGenerator(Salt);
-}
-
 
 /// getNamedValue - Return the first global value in the module with
 /// the specified name, of arbitrary type.  This method returns null
@@ -274,7 +261,7 @@ NamedMDNode *Module::getOrInsertNamedMetadata(StringRef Name) {
 /// delete it.
 void Module::eraseNamedMetadata(NamedMDNode *NMD) {
   static_cast<StringMap<NamedMDNode *> *>(NamedMDSymTab)->erase(NMD->getName());
-  NamedMDList.erase(NMD);
+  NamedMDList.erase(named_metadata_iterator(NMD));
 }
 
 bool Module::isValidModFlagBehavior(Metadata *MD, ModFlagBehavior &MFB) {
@@ -458,7 +445,7 @@ void Module::dropAllReferences() {
 unsigned Module::getDwarfVersion() const {
   auto *Val = cast_or_null<ConstantAsMetadata>(getModuleFlag("Dwarf Version"));
   if (!Val)
-    return dwarf::DWARF_VERSION;
+    return 4;
   return cast<ConstantInt>(Val->getValue())->getZExtValue();
 }
 
@@ -471,8 +458,8 @@ Comdat *Module::getOrInsertComdat(StringRef Name) {
 PICLevel::Level Module::getPICLevel() const {
   auto *Val = cast_or_null<ConstantAsMetadata>(getModuleFlag("PIC Level"));
 
-  if (Val == NULL)
-    return PICLevel::Default;
+  if (!Val)
+    return PICLevel::NotPIC;
 
   return static_cast<PICLevel::Level>(
       cast<ConstantInt>(Val->getValue())->getZExtValue());
@@ -481,3 +468,5 @@ PICLevel::Level Module::getPICLevel() const {
 void Module::setPICLevel(PICLevel::Level PL) {
   addModuleFlag(ModFlagBehavior::Error, "PIC Level", PL);
 }
+
+} // namespace dxil

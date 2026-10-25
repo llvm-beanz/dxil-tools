@@ -13,11 +13,13 @@
 
 #include "LLVMContextImpl.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/IR/Attributes.h"
-#include "llvm/IR/DiagnosticInfo.h"
-#include "llvm/IR/Module.h"
+#include "dxil/IR/Attributes.h"
+#include "dxil/IR/DiagnosticInfo.h"
+#include "dxil/IR/Module.h"
 #include <algorithm>
 using namespace llvm;
+
+namespace dxil {
 
 LLVMContextImpl::LLVMContextImpl(LLVMContext &C)
   : TheTrueVal(nullptr), TheFalseVal(nullptr),
@@ -81,13 +83,13 @@ LLVMContextImpl::~LLVMContextImpl() {
 #define HANDLE_MDNODE_LEAF(CLASS)                                              \
   for (auto *I : CLASS##s)                                                     \
     I->dropAllReferences();
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
 
   // Also drop references that come from the Value bridges.
   for (auto &Pair : ValuesAsMetadata)
-    Pair.second->dropUsers();
+    if (Pair.second) Pair.second->dropUsers(); // HLSL Change - if alloc failed, entry might not be populated
   for (auto &Pair : MetadataAsValues)
-    Pair.second->dropUse();
+    if (Pair.second) Pair.second->dropUse(); // HLSL Change - if alloc failed, entry might not be populated
 
   // Destroy MDNodes.
   for (MDNode *I : DistinctMDNodes)
@@ -95,7 +97,7 @@ LLVMContextImpl::~LLVMContextImpl() {
 #define HANDLE_MDNODE_LEAF(CLASS)                                              \
   for (CLASS *I : CLASS##s)                                                    \
     delete I;
-#include "llvm/IR/Metadata.def"
+#include "dxil/IR/Metadata.def"
 
   // Free the constants.
   std::for_each(ExprConstants.map_begin(), ExprConstants.map_end(),
@@ -110,13 +112,18 @@ LLVMContextImpl::~LLVMContextImpl() {
   ArrayConstants.freeConstants();
   StructConstants.freeConstants();
   VectorConstants.freeConstants();
-  DeleteContainerSeconds(CAZConstants);
-  DeleteContainerSeconds(CPNConstants);
-  DeleteContainerSeconds(UVConstants);
+  for (auto &Entry : CAZConstants)
+    delete Entry.second;
+  for (auto &Entry : CPNConstants)
+    delete Entry.second;
+  for (auto &Entry : UVConstants)
+    delete Entry.second;
   InlineAsms.freeConstants();
-  DeleteContainerSeconds(IntConstants);
-  DeleteContainerSeconds(FPConstants);
-  
+  for (auto &Entry : IntConstants)
+    delete Entry.second;
+  for (auto &Entry : FPConstants)
+    delete Entry.second;
+
   for (StringMap<ConstantDataSequential*>::iterator I = CDSConstants.begin(),
        E = CDSConstants.end(); I != E; ++I)
     delete I->second;
@@ -184,7 +191,6 @@ void Module::dropTriviallyDeadConstantArrays() {
   Context.pImpl->dropTriviallyDeadConstantArrays();
 }
 
-namespace llvm {
 /// \brief Make MDOperand transparent for hashing.
 ///
 /// This overload of an implementation detail of the hashing library makes
@@ -199,7 +205,6 @@ namespace llvm {
 /// does not cause MDOperand to be transparent.  In particular, a bare pointer
 /// doesn't get hashed before it's combined, whereas \a MDOperand would.
 static const Metadata *get_hashable_data(const MDOperand &X) { return X.get(); }
-}
 
 unsigned MDNodeOpsKey::calculateHash(MDNode *N, unsigned Offset) {
   unsigned Hash = hash_combine_range(N->op_begin() + Offset, N->op_end());
@@ -239,3 +244,4 @@ void GetElementPtrConstantExpr::anchor() { }
 
 void CompareConstantExpr::anchor() { }
 
+} // namespace dxil

@@ -7,11 +7,13 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/DebugLoc.h"
+#include "dxil/IR/DebugLoc.h"
 #include "LLVMContextImpl.h"
 #include "llvm/ADT/DenseMapInfo.h"
-#include "llvm/IR/DebugInfo.h"
+#include "dxil/IR/DebugInfo.h"
 using namespace llvm;
+
+namespace dxil {
 
 //===----------------------------------------------------------------------===//
 // DebugLoc Implementation
@@ -100,3 +102,5 @@ void DebugLoc::print(raw_ostream &OS) const {
     OS << " ]";
   }
 }
+
+} // namespace dxil

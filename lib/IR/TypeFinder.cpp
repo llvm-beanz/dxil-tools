@@ -11,14 +11,16 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/TypeFinder.h"
+#include "dxil/IR/TypeFinder.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/IR/BasicBlock.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/Function.h"
-#include "llvm/IR/Metadata.h"
-#include "llvm/IR/Module.h"
+#include "dxil/IR/BasicBlock.h"
+#include "dxil/IR/DerivedTypes.h"
+#include "dxil/IR/Function.h"
+#include "dxil/IR/Metadata.h"
+#include "dxil/IR/Module.h"
 using namespace llvm;
+
+namespace dxil {
 
 void TypeFinder::run(const Module &M, bool onlyNamed) {
   OnlyNamed = onlyNamed;
@@ -56,7 +58,7 @@ void TypeFinder::run(const Module &M, bool onlyNamed) {
     // First incorporate the arguments.
     for (Function::const_arg_iterator AI = FI->arg_begin(),
            AE = FI->arg_end(); AI != AE; ++AI)
-      incorporateValue(AI);
+      incorporateValue(&*AI);
 
     for (Function::const_iterator BB = FI->begin(), E = FI->end();
          BB != E;++BB)
@@ -85,7 +87,7 @@ void TypeFinder::run(const Module &M, bool onlyNamed) {
 
   for (Module::const_named_metadata_iterator I = M.named_metadata_begin(),
          E = M.named_metadata_end(); I != E; ++I) {
-    const NamedMDNode *NMD = I;
+    const NamedMDNode *NMD = &*I;
     for (unsigned i = 0, e = NMD->getNumOperands(); i != e; ++i)
       incorporateMDNode(NMD->getOperand(i));
   }
@@ -93,6 +95,7 @@ void TypeFinder::run(const Module &M, bool onlyNamed) {
 
 void TypeFinder::clear() {
   VisitedConstants.clear();
+  VisitedMetadata.clear();
   VisitedTypes.clear();
   StructTypes.clear();
 }
@@ -172,9 +175,12 @@ void TypeFinder::incorporateMDNode(const MDNode *V) {
       incorporateMDNode(N);
       continue;
     }
+
     if (auto *C = dyn_cast<ConstantAsMetadata>(Op)) {
       incorporateValue(C->getValue());
       continue;
     }
   }
-}
+
+} // namespace dxil
+} // namespace dxil

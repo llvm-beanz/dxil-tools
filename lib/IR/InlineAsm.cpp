@@ -11,13 +11,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/InlineAsm.h"
+#include "dxil/IR/InlineAsm.h"
 #include "ConstantsContext.h"
 #include "LLVMContextImpl.h"
-#include "llvm/IR/DerivedTypes.h"
+#include "dxil/IR/DerivedTypes.h"
 #include <algorithm>
 #include <cctype>
 using namespace llvm;
+
+namespace dxil {
 
 // Implement the first virtual method in this class in this file so the
 // InlineAsm vtable is emitted here.
@@ -34,13 +36,12 @@ InlineAsm *InlineAsm::get(FunctionType *Ty, StringRef AsmString,
   return pImpl->InlineAsms.getOrCreate(PointerType::getUnqual(Ty), Key);
 }
 
-InlineAsm::InlineAsm(PointerType *Ty, const std::string &asmString,
-                     const std::string &constraints, bool hasSideEffects,
+InlineAsm::InlineAsm(PointerType *Ty, StringRef asmString,
+                     StringRef constraints, bool hasSideEffects,
                      bool isAlignStack, AsmDialect asmDialect)
-  : Value(Ty, Value::InlineAsmVal),
-    AsmString(asmString), Constraints(constraints),
-    HasSideEffects(hasSideEffects), IsAlignStack(isAlignStack),
-    Dialect(asmDialect) {
+    : Value(Ty, Value::InlineAsmVal), AsmString(asmString.str()),
+      Constraints(constraints.str()), HasSideEffects(hasSideEffects),
+      IsAlignStack(isAlignStack), Dialect(asmDialect) {
 
   // Do various checks on the constraint string and type.
   assert(Verify(getFunctionType(), constraints) &&
@@ -264,6 +265,7 @@ bool InlineAsm::Verify(FunctionType *Ty, StringRef ConstStr) {
       }
       ++NumIndirect;
       // FALLTHROUGH for Indirect Outputs.
+      LLVM_FALLTHROUGH; // HLSL Change
     case InlineAsm::isInput:
       if (NumClobbers) return false;               // inputs before clobbers.
       ++NumInputs;
@@ -292,3 +294,4 @@ bool InlineAsm::Verify(FunctionType *Ty, StringRef ConstStr) {
   return true;
 }
 
+} // namespace dxil

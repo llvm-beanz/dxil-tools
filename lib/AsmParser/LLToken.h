@@ -11,10 +11,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef LLVM_LIB_ASMPARSER_LLTOKEN_H
-#define LLVM_LIB_ASMPARSER_LLTOKEN_H
+#ifndef DXIL_LIB_ASMPARSER_LLTOKEN_H
+#define DXIL_LIB_ASMPARSER_LLTOKEN_H
 
-namespace llvm {
+namespace dxil {
 namespace lltok {
   enum Kind {
     // Markers

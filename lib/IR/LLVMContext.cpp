@@ -12,26 +12,28 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/LLVMContext.h"
+#include "dxil/IR/LLVMContext.h"
 #include "LLVMContextImpl.h"
-#include "llvm/IR/Constants.h"
-#include "llvm/IR/DebugLoc.h"
-#include "llvm/IR/DiagnosticInfo.h"
-#include "llvm/IR/DiagnosticPrinter.h"
-#include "llvm/IR/Instruction.h"
-#include "llvm/IR/Metadata.h"
+#include "dxil/IR/Constants.h"
+#include "dxil/IR/DebugLoc.h"
+#include "dxil/IR/DiagnosticInfo.h"
+#include "dxil/IR/DiagnosticPrinter.h"
+#include "dxil/IR/Instruction.h"
+#include "dxil/IR/Metadata.h"
 #include "llvm/Support/ManagedStatic.h"
 #include "llvm/Support/SourceMgr.h"
 #include <cctype>
+#include <cstdlib>
 using namespace llvm;
+
+namespace dxil {
 
 static ManagedStatic<LLVMContext> GlobalContext;
 
-LLVMContext& llvm::getGlobalContext() {
-  return *GlobalContext;
-}
+LLVMContext &getGlobalContext() { return *GlobalContext; }
 
 LLVMContext::LLVMContext() : pImpl(new LLVMContextImpl(*this)) {
+  std::unique_ptr<LLVMContextImpl> implPtrGuard(pImpl); // HLSL Change: Don't leak if constructor throws.
   // Create the fixed metadata kinds. This is done in the same order as the
   // MD_* enum values so that they correspond.
 
@@ -104,6 +106,8 @@ LLVMContext::LLVMContext() : pImpl(new LLVMContextImpl(*this)) {
   assert(DereferenceableOrNullID == MD_dereferenceable_or_null && 
          "dereferenceable_or_null kind id drifted");
   (void)DereferenceableOrNullID;
+
+  implPtrGuard.release(); // HLSL Change: Destructor now on the hook for destruction
 }
 LLVMContext::~LLVMContext() { delete pImpl; }
 
@@ -170,6 +174,13 @@ void LLVMContext::emitError(const Twine &ErrorStr) {
   diagnose(DiagnosticInfoInlineAsm(ErrorStr));
 }
 
+// HLSL Change Start
+void LLVMContext::emitWarning(const Twine &WarningStr) {
+  diagnose(DiagnosticInfoInlineAsm(WarningStr, DiagnosticSeverity::DS_Warning));
+}
+// HLSL Change End
+
+
 void LLVMContext::emitError(const Instruction *I, const Twine &ErrorStr) {
   assert (I && "Invalid instruction");
   diagnose(DiagnosticInfoInlineAsm(*I, ErrorStr));
@@ -181,15 +192,15 @@ static bool isDiagnosticEnabled(const DiagnosticInfo &DI) {
   // the pass that is emitting the diagnostic. If there is no match, ignore the
   // diagnostic and return.
   switch (DI.getKind()) {
-  case llvm::DK_OptimizationRemark:
+  case DK_OptimizationRemark:
     if (!cast<DiagnosticInfoOptimizationRemark>(DI).isEnabled())
       return false;
     break;
-  case llvm::DK_OptimizationRemarkMissed:
+  case DK_OptimizationRemarkMissed:
     if (!cast<DiagnosticInfoOptimizationRemarkMissed>(DI).isEnabled())
       return false;
     break;
-  case llvm::DK_OptimizationRemarkAnalysis:
+  case DK_OptimizationRemarkAnalysis:
     if (!cast<DiagnosticInfoOptimizationRemarkAnalysis>(DI).isEnabled())
       return false;
     break;
@@ -217,7 +228,7 @@ void LLVMContext::diagnose(const DiagnosticInfo &DI) {
   // If there is a report handler, use it.
   if (pImpl->DiagnosticHandler) {
     if (!pImpl->RespectDiagnosticFilters || isDiagnosticEnabled(DI))
-      pImpl->DiagnosticHandler(DI, pImpl->DiagnosticContext);
+      pImpl->DiagnosticHandler(&DI, pImpl->DiagnosticContext);
     return;
   }
 
@@ -230,7 +241,7 @@ void LLVMContext::diagnose(const DiagnosticInfo &DI) {
   DI.print(DP);
   errs() << "\n";
   if (DI.getSeverity() == DS_Error)
-    exit(1);
+    std::exit(1);
 }
 
 void LLVMContext::emitError(unsigned LocCookie, const Twine &ErrorStr) {
@@ -240,6 +251,18 @@ void LLVMContext::emitError(unsigned LocCookie, const Twine &ErrorStr) {
 //===----------------------------------------------------------------------===//
 // Metadata Kind Uniquing
 //===----------------------------------------------------------------------===//
+
+// HLSL Change - Begin
+/// Return a unique non-zero ID for the specified metadata kind if it exists.
+bool LLVMContext::findMDKindID(StringRef Name, unsigned *ID) const {
+  auto it = pImpl->CustomMDKindNames.find(Name);
+  if (it != pImpl->CustomMDKindNames.end()) {
+    *ID = it->second;
+    return true;
+  }
+  return false;
+}
+// HLSL Change - End
 
 /// Return a unique non-zero ID for the specified metadata kind.
 unsigned LLVMContext::getMDKindID(StringRef Name) const {
@@ -256,5 +279,7 @@ void LLVMContext::getMDKindNames(SmallVectorImpl<StringRef> &Names) const {
   Names.resize(pImpl->CustomMDKindNames.size());
   for (StringMap<unsigned>::const_iterator I = pImpl->CustomMDKindNames.begin(),
        E = pImpl->CustomMDKindNames.end(); I != E; ++I)
-    Names[I->second] = I->first();
+    Names[I->second] = I->getKey();
 }
+
+} // namespace dxil

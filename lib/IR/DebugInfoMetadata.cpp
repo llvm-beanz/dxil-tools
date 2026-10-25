@@ -11,13 +11,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "llvm/IR/DebugInfoMetadata.h"
+#include "dxil/IR/DebugInfoMetadata.h"
 #include "LLVMContextImpl.h"
 #include "MetadataImpl.h"
 #include "llvm/ADT/StringSwitch.h"
-#include "llvm/IR/Function.h"
+#include "dxil/IR/Function.h"
 
 using namespace llvm;
+
+namespace dxil {
 
 DILocation::DILocation(LLVMContext &C, StorageType Storage, unsigned Line,
                        unsigned Column, ArrayRef<Metadata *> MDs)
@@ -86,7 +88,7 @@ unsigned DILocation::computeNewDiscriminator() const {
 unsigned DINode::getFlag(StringRef Flag) {
   return StringSwitch<unsigned>(Flag)
 #define HANDLE_DI_FLAG(ID, NAME) .Case("DIFlag" #NAME, Flag##NAME)
-#include "llvm/IR/DebugInfoFlags.def"
+#include "dxil/IR/DebugInfoFlags.def"
       .Default(0);
 }
 
@@ -97,7 +99,7 @@ const char *DINode::getFlagString(unsigned Flag) {
 #define HANDLE_DI_FLAG(ID, NAME)                                               \
   case Flag##NAME:                                                             \
     return "DIFlag" #NAME;
-#include "llvm/IR/DebugInfoFlags.def"
+#include "dxil/IR/DebugInfoFlags.def"
   }
 }
 
@@ -120,7 +122,7 @@ unsigned DINode::splitFlags(unsigned Flags,
     SplitFlags.push_back(Bit);                                                 \
     Flags &= ~Bit;                                                             \
   }
-#include "llvm/IR/DebugInfoFlags.def"
+#include "dxil/IR/DebugInfoFlags.def"
 
   return Flags;
 }
@@ -566,3 +568,5 @@ DIImportedEntity *DIImportedEntity::getImpl(LLVMContext &Context, unsigned Tag,
   Metadata *Ops[] = {Scope, Entity, Name};
   DEFINE_GETIMPL_STORE(DIImportedEntity, (Tag, Line), Ops);
 }
+
+} // namespace dxil

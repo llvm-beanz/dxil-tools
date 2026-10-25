@@ -12,13 +12,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/Twine.h"
-#include "llvm/IR/DiagnosticPrinter.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IR/Value.h"
+#include "dxil/IR/DiagnosticPrinter.h"
+#include "dxil/IR/Module.h"
+#include "dxil/IR/Value.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/SourceMgr.h"
 
 using namespace llvm;
+
+namespace dxil {
 
 DiagnosticPrinter &DiagnosticPrinterRawOStream::operator<<(char C) {
   Stream << C;
@@ -115,3 +117,5 @@ operator<<(const SMDiagnostic &Diag) {
   Diag.print("", Stream, /*ShowColors=*/true, /*ShowKindLabel=*/false);
   return *this;
 }
+
+} // namespace dxil
