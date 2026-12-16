@@ -16,22 +16,54 @@
 ; RUN: dxil-analyze < %t.dxil | cmp %t.shader.json -
 
 ; CHECK:      {
-; CHECK-NEXT:   "instruction_count": 9,
+; CHECK-NEXT:   "alu_count": 2,
+; CHECK-NEXT:   "basic_block_count": 4,
+; CHECK-NEXT:   "coordination_count": 0,
 ; CHECK-NEXT:   "functions": [
 ; CHECK-NEXT:     {
+; CHECK-NEXT:       "alu_count": 1,
+; CHECK-NEXT:       "basic_block_count": 3,
+; CHECK-NEXT:       "coordination_count": 0,
 ; CHECK-NEXT:       "instruction_count": 7,
-; CHECK-NEXT:       "name": "main"
+; CHECK-NEXT:       "memory_count": 0,
+; CHECK-NEXT:       "memory_read_count": 0,
+; CHECK-NEXT:       "memory_write_count": 0,
+; CHECK-NEXT:       "name": "main",
+; CHECK-NEXT:       "special_math_count": 0,
+; CHECK-NEXT:       "texture_sampling_count": 0
 ; CHECK-NEXT:     },
 ; CHECK-NEXT:     {
+; CHECK-NEXT:       "alu_count": 1,
+; CHECK-NEXT:       "basic_block_count": 1,
+; CHECK-NEXT:       "coordination_count": 0,
 ; CHECK-NEXT:       "instruction_count": 2,
-; CHECK-NEXT:       "name": "helper\"\\name"
+; CHECK-NEXT:       "memory_count": 0,
+; CHECK-NEXT:       "memory_read_count": 0,
+; CHECK-NEXT:       "memory_write_count": 0,
+; CHECK-NEXT:       "name": "helper\"\\name",
+; CHECK-NEXT:       "special_math_count": 0,
+; CHECK-NEXT:       "texture_sampling_count": 0
 ; CHECK-NEXT:     }
-; CHECK-NEXT:   ]
+; CHECK-NEXT:   ],
+; CHECK-NEXT:   "instruction_count": 9,
+; CHECK-NEXT:   "memory_count": 0,
+; CHECK-NEXT:   "memory_read_count": 0,
+; CHECK-NEXT:   "memory_write_count": 0,
+; CHECK-NEXT:   "special_math_count": 0,
+; CHECK-NEXT:   "texture_sampling_count": 0
 ; CHECK-NEXT: }
 
 ; EMPTY:      {
+; EMPTY-NEXT:   "alu_count": 0,
+; EMPTY-NEXT:   "basic_block_count": 0,
+; EMPTY-NEXT:   "coordination_count": 0,
+; EMPTY-NEXT:   "functions": [],
 ; EMPTY-NEXT:   "instruction_count": 0,
-; EMPTY-NEXT:   "functions": []
+; EMPTY-NEXT:   "memory_count": 0,
+; EMPTY-NEXT:   "memory_read_count": 0,
+; EMPTY-NEXT:   "memory_write_count": 0,
+; EMPTY-NEXT:   "special_math_count": 0,
+; EMPTY-NEXT:   "texture_sampling_count": 0
 ; EMPTY-NEXT: }
 
 ;--- counts.ll
