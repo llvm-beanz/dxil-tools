@@ -14,6 +14,7 @@ add_subdirectory(include/dxil/IR)
 add_subdirectory(lib/IR)
 add_subdirectory(lib/AsmParser)
 add_subdirectory(lib/Bitcode)
+add_subdirectory(tools/dxil-analyze)
 add_subdirectory(tools/dxil-as)
 add_subdirectory(tools/dxil-dis)
 
