@@ -22,9 +22,14 @@ add_unittest(DXILUnitTests DXILTests
 
 target_link_libraries(DXILTests PRIVATE DXILAsmParser DXILBitReader DXILBitWriter DXILCore)
 
-add_custom_target(check-dxil-tools-unit
-  COMMAND $<TARGET_FILE:DXILTests>
-  DEPENDS DXILTests
-  USES_TERMINAL
+configure_lit_site_cfg(
+  ${CMAKE_CURRENT_SOURCE_DIR}/lit.site.cfg.py.in
+  ${CMAKE_CURRENT_BINARY_DIR}/lit.site.cfg.py
+  MAIN_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/lit.cfg.py
   )
-add_dependencies(check-dxil-tools check-dxil-tools-unit)
+
+add_lit_testsuite(check-dxil-tools-unit "Running DXIL tools unit tests"
+  ${CMAKE_CURRENT_BINARY_DIR}
+  EXCLUDE_FROM_CHECK_ALL
+  DEPENDS DXILUnitTests
+  )

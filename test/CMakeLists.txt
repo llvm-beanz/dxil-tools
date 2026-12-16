@@ -6,6 +6,7 @@ configure_lit_site_cfg(
 
 add_lit_testsuite(check-dxil-tools "Running DXIL tools tests"
   ${CMAKE_CURRENT_BINARY_DIR}
+  ${DXIL_TOOLS_BINARY_DIR}/unittests
   DEPENDS dxil-analyze dxil-as dxil-dis dxil-tblgen llvm-bcanalyzer llvm-objdump obj2yaml
-          split-file FileCheck
+          split-file FileCheck DXILUnitTests
   )

@@ -1,0 +1,7 @@
+@LIT_SITE_CFG_IN_HEADER@
+
+config.test_exec_root = path(r"@CMAKE_CURRENT_BINARY_DIR@")
+config.llvm_build_mode = lit_config.substitute("@LLVM_BUILD_MODE@")
+config.gtest_run_under = lit_config.substitute(r"@LLVM_GTEST_RUN_UNDER@")
+
+lit_config.load_config(config, "@CMAKE_CURRENT_SOURCE_DIR@/lit.cfg.py")
