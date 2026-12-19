@@ -1,0 +1,224 @@
+; REQUIRES: spirv-tools
+; RUN: split-file %s %t
+; RUN: spirv-as --preserve-numeric-ids %t/shader.spvasm -o %t.spv
+; RUN: %python %S/../../tools/spirv-analyze.py %t.spv > %t.json
+; RUN: %python %S/Inputs/check-statistics.py %t.json %t/shader.expected.json
+; RUN: %python %S/../../tools/spirv-analyze.py %t.spv -o %t.output.json
+; RUN: cmp %t.json %t.output.json
+; RUN: %python %S/../../tools/spirv-analyze.py %t.spv -o - | cmp %t.json -
+; RUN: %python %S/../../tools/spirv-analyze.py < %t.spv | cmp %t.json -
+; RUN: %python %S/../../tools/spirv-analyze.py - < %t.spv | cmp %t.json -
+; RUN: spirv-as %t/opencl.spvasm -o %t.opencl.spv
+; RUN: %python %S/../../tools/spirv-analyze.py %t.opencl.spv -o %t.opencl.json
+; RUN: %python %S/Inputs/check-statistics.py %t.opencl.json %t/opencl.expected.json
+; RUN: spirv-as %t/compute.spvasm -o %t.compute.spv
+; RUN: %python %S/../../tools/spirv-analyze.py %t.compute.spv -o %t.compute.json
+; RUN: %python %S/Inputs/check-statistics.py %t.compute.json %t/compute.expected.json
+; RUN: spirv-as %t/empty.spvasm -o %t.empty.spv
+; RUN: %python %S/../../tools/spirv-analyze.py %t.empty.spv -o %t.empty.json
+; RUN: %python %S/Inputs/check-statistics.py %t.empty.json %t/empty.expected.json
+
+;--- shader.expected.json
+{
+  "main": {"instruction_count": 28, "basic_block_count": 3, "alu_count": 3, "special_math_count": 2, "memory_count": 5, "memory_read_count": 3, "memory_write_count": 3, "texture_sampling_count": 2, "coordination_count": 3},
+  "helper \"quoted\"\\path;OpLine": {"instruction_count": 5, "basic_block_count": 1, "alu_count": 1, "memory_count": 2, "memory_read_count": 1, "memory_write_count": 1},
+  "%4": {"instruction_count": 1, "basic_block_count": 1}
+}
+
+;--- shader.spvasm
+OpCapability Shader
+OpCapability Linkage
+OpCapability GroupNonUniform
+OpCapability GroupNonUniformArithmetic
+OpCapability ImageQuery
+OpExtension "SPV_KHR_non_semantic_info"
+%glsl = OpExtInstImport "GLSL.std.450"
+%debug = OpExtInstImport "NonSemantic.Shader.DebugInfo.100"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %1 "main" %input %output %texture %sampler %storage
+OpExecutionMode %1 OriginUpperLeft
+%source = OpString "shader
+OpFunction
+source.glsl"
+OpName %2 "helper \"quoted\"\\path;OpLine"
+OpDecorate %input Location 0
+OpDecorate %output Location 0
+OpDecorate %texture DescriptorSet 0
+OpDecorate %texture Binding 0
+OpDecorate %sampler DescriptorSet 0
+OpDecorate %sampler Binding 1
+OpDecorate %storage DescriptorSet 0
+OpDecorate %storage Binding 2
+OpDecorate %3 LinkageAttributes "external" Import
+%void = OpTypeVoid
+%bool = OpTypeBool
+%float = OpTypeFloat 32
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%v2float = OpTypeVector %float 2
+%v4float = OpTypeVector %float 4
+%v2int = OpTypeVector %int 2
+%image = OpTypeImage %float 2D 0 0 0 1 Unknown
+%storageimage = OpTypeImage %float 2D 0 0 0 2 Rgba32f
+%samplertype = OpTypeSampler
+%sampledimage = OpTypeSampledImage %image
+%ptr_image = OpTypePointer UniformConstant %image
+%ptr_storageimage = OpTypePointer UniformConstant %storageimage
+%ptr_sampler = OpTypePointer UniformConstant %samplertype
+%ptr_input = OpTypePointer Input %float
+%ptr_output = OpTypePointer Output %float
+%ptr_float = OpTypePointer Function %float
+%ptr_uint = OpTypePointer Function %uint
+%fn_void = OpTypeFunction %void
+%fn_uint = OpTypeFunction %uint %uint
+%zero = OpConstant %float 0
+%two = OpConstant %float 2
+%uint_zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%subgroup = OpConstant %uint 3
+%semantics = OpConstant %uint 72
+%coords = OpConstantComposite %v2float %zero %zero
+%icoords = OpConstantNull %v2int
+%texel = OpConstantNull %v4float
+%true = OpConstantTrue %bool
+%input = OpVariable %ptr_input Input
+%output = OpVariable %ptr_output Output
+%texture = OpVariable %ptr_image UniformConstant
+%sampler = OpVariable %ptr_sampler UniformConstant
+%storage = OpVariable %ptr_storageimage UniformConstant
+
+%3 = OpFunction %uint None %fn_uint
+%externalparameter = OpFunctionParameter %uint
+OpFunctionEnd
+
+%1 = OpFunction %void None %fn_void
+%entry = OpLabel
+%local = OpVariable %ptr_float Function
+%other = OpVariable %ptr_float Function
+OpLine %source 1 1
+%debugscope = OpExtInst %void %debug DebugNoScope
+%imagevalue = OpLoad %image %texture
+%samplervalue = OpLoad %samplertype %sampler
+%sampled = OpSampledImage %sampledimage %imagevalue %samplervalue
+%inputvalue = OpLoad %float %input
+OpStore %output %inputvalue
+%sum = OpFAdd %float %inputvalue %zero
+%converted = OpConvertFToS %int %sum
+%division = OpFDiv %float %sum %two
+%root = OpExtInst %float %glsl Sqrt %division
+%absolute = OpExtInst %float %glsl FAbs %inputvalue
+%bits = OpBitcast %uint %absolute
+OpStore %local %absolute
+%loaded = OpLoad %float %local
+OpCopyMemory %other %local
+%sample = OpImageSampleImplicitLod %v4float %sampled %coords
+%fetch = OpImageFetch %v4float %imagevalue %icoords Lod %uint_zero
+%lod = OpImageQueryLod %v2float %sampled %coords
+%storagevalue = OpLoad %storageimage %storage
+OpImageWrite %storagevalue %icoords %texel
+%derivative = OpDPdx %float %inputvalue
+%group = OpGroupNonUniformFAdd %float %subgroup Reduce %loaded
+OpMemoryBarrier %one %semantics
+OpSelectionMerge %exit None
+OpBranchConditional %true %then %exit
+%then = OpLabel
+OpBranch %exit
+%exit = OpLabel
+OpNoLine
+OpReturn
+OpFunctionEnd
+
+%2 = OpFunction %uint None %fn_uint
+%parameter = OpFunctionParameter %uint
+%helperentry = OpLabel
+%variable = OpVariable %ptr_uint Function
+%increment = OpIAdd %uint %parameter %one
+OpStore %variable %increment
+%result = OpLoad %uint %variable
+OpReturnValue %result
+OpFunctionEnd
+
+%4 = OpFunction %void None %fn_void
+%unnamedentry = OpLabel
+OpReturn
+OpFunctionEnd
+
+;--- opencl.expected.json
+{"kernel": {"instruction_count": 5, "basic_block_count": 1, "alu_count": 2, "special_math_count": 2}}
+
+;--- opencl.spvasm
+OpCapability Addresses
+OpCapability Kernel
+%cl = OpExtInstImport "OpenCL.std"
+OpMemoryModel Physical64 OpenCL
+OpEntryPoint Kernel %kernel "kernel"
+%void = OpTypeVoid
+%float = OpTypeFloat 32
+%uint = OpTypeInt 32 0
+%fn = OpTypeFunction %void
+%one = OpConstant %float 1
+%uint_one = OpConstant %uint 1
+%kernel = OpFunction %void None %fn
+%entry = OpLabel
+%sqrt = OpExtInst %float %cl native_sqrt %one
+%divide = OpExtInst %float %cl half_divide %one %one
+%fma = OpExtInst %float %cl fma %one %one %one
+%abs = OpExtInst %uint %cl u_abs %uint_one
+OpReturn
+OpFunctionEnd
+
+;--- compute.expected.json
+{
+  "compute": {"instruction_count": 3, "basic_block_count": 1, "alu_count": 1},
+  "workgroup": {"instruction_count": 7, "basic_block_count": 1, "memory_count": 2, "memory_read_count": 1, "memory_write_count": 1, "coordination_count": 4}
+}
+
+;--- compute.spvasm
+OpCapability Shader
+OpCapability VariablePointers
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "compute" %shared
+OpExecutionMode %main LocalSize 1 1 1
+OpName %helper "workgroup"
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%workgroup = OpConstant %uint 2
+%semantics = OpConstant %uint 264
+%array = OpTypeArray %uint %one
+%ptr_array = OpTypePointer Workgroup %array
+%ptr_uint = OpTypePointer Workgroup %uint
+%fn_main = OpTypeFunction %void
+%fn_helper = OpTypeFunction %void %ptr_uint
+%shared = OpVariable %ptr_array Workgroup
+%main = OpFunction %void None %fn_main
+%entry = OpLabel
+%element = OpAccessChain %ptr_uint %shared %zero
+%call = OpFunctionCall %void %helper %element
+OpReturn
+OpFunctionEnd
+%helper = OpFunction %void None %fn_helper
+%pointer = OpFunctionParameter %ptr_uint
+%helperentry = OpLabel
+%value = OpLoad %uint %pointer
+OpStore %pointer %value
+%old = OpAtomicIAdd %uint %pointer %workgroup %zero %one
+%atomicvalue = OpAtomicLoad %uint %pointer %workgroup %zero
+OpAtomicStore %pointer %workgroup %zero %atomicvalue
+OpControlBarrier %workgroup %workgroup %semantics
+OpReturn
+OpFunctionEnd
+
+;--- empty.expected.json
+{}
+
+;--- empty.spvasm
+OpCapability Shader
+OpCapability Linkage
+OpMemoryModel Logical GLSL450
+OpDecorate %external LinkageAttributes "external" Import
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%external = OpFunction %void None %fn
+OpFunctionEnd

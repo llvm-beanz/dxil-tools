@@ -1,0 +1,28 @@
+; REQUIRES: spirv-tools
+; RUN: spirv-as %s -o %t.dxil
+; RUN: %python %S/../../tools/spirv-analyze.py %t.dxil -o %t.expected.json
+; RUN: %python %S/../../tools/shader-analyze.py %t.dxil | cmp %t.expected.json -
+; RUN: %python %S/../../tools/shader-analyze.py %t.dxil -o %t.actual.json
+; RUN: cmp %t.expected.json %t.actual.json
+; RUN: %python %S/../../tools/shader-analyze.py -o - < %t.dxil | cmp %t.expected.json -
+; RUN: %python %S/../../tools/shader-analyze.py - < %t.dxil | cmp %t.expected.json -
+; RUN: %python -c "from pathlib import Path; d = Path(r'%t.dxil').read_bytes(); Path(r'%t.big-endian.bc').write_bytes(b''.join(d[i:i+4][::-1] for i in range(0, len(d), 4)))"
+; RUN: %python %S/../../tools/shader-analyze.py %t.big-endian.bc | cmp %t.expected.json -
+; RUN: %python %S/../../tools/shader-analyze.py < %t.big-endian.bc | cmp %t.expected.json -
+; RUN: mkdir -p %t.empty-path
+; RUN: not env PATH=%t.empty-path %python %S/../../tools/shader-analyze.py %t.dxil 2>&1 | FileCheck %s
+; CHECK: spirv-analyze.py: error: {{.*}}spirv-dis
+
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%fn = OpTypeFunction %void
+%one = OpConstant %uint 1
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%sum = OpIAdd %uint %one %one
+OpReturn
+OpFunctionEnd

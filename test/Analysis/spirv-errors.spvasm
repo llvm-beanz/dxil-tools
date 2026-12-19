@@ -1,0 +1,41 @@
+; REQUIRES: spirv-tools
+; RUN: split-file %s %t
+; RUN: spirv-as %t/valid.spvasm -o %t.spv
+; RUN: echo "existing output" > %t/output.json
+; RUN: not %python %S/../../tools/spirv-analyze.py %t/missing.spv -o %t/output.json 2>&1 | FileCheck %s --check-prefix=DISASSEMBLER
+; RUN: not %python %S/../../tools/spirv-analyze.py %t/invalid.spvasm -o %t/output.json 2>&1 | FileCheck %s --check-prefix=DISASSEMBLER
+; RUN: spirv-as %t/unterminated.spvasm -o %t.unterminated.spv
+; RUN: not %python %S/../../tools/spirv-analyze.py %t.unterminated.spv -o %t/output.json 2>&1 | FileCheck %s --check-prefix=UNTERMINATED
+; RUN: FileCheck %s --check-prefix=UNCHANGED --input-file=%t/output.json
+; RUN: not %python %S/../../tools/spirv-analyze.py %t.spv -o %t/missing/output.json 2>&1 | FileCheck %s --check-prefix=OUTPUT
+; RUN: mkdir -p %t/empty-path
+; RUN: not env PATH=%t/empty-path %python %S/../../tools/spirv-analyze.py %t.spv 2>&1 | FileCheck %s --check-prefix=MISSING-TOOL
+
+; DISASSEMBLER: spirv-analyze.py: spirv-dis failed with status
+; UNTERMINATED: spirv-analyze.py: error: function is missing OpFunctionEnd
+; UNCHANGED: {{^existing output$}}
+; OUTPUT: spirv-analyze.py: error: {{.*}}missing/output.json
+; MISSING-TOOL: spirv-analyze.py: error: {{.*}}spirv-dis
+
+;--- valid.spvasm
+OpCapability Shader
+OpCapability Linkage
+OpMemoryModel Logical GLSL450
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%main = OpFunction %void None %fn
+%entry = OpLabel
+OpReturn
+OpFunctionEnd
+
+;--- unterminated.spvasm
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%main = OpFunction %void None %fn
+%entry = OpLabel
+OpReturn
+
+;--- invalid.spvasm
+not SPIR-V

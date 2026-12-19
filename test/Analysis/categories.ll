@@ -1,36 +1,10 @@
 ; RUN: split-file %s %t
 ; RUN: dxil-as %t/llvm.ll -o %t.llvm.bc
 ; RUN: dxil-analyze %t.llvm.bc -o %t.llvm.json
-; RUN: %python %t/check.py %t.llvm.json %t/llvm.expected.json
+; RUN: %python %S/Inputs/check-statistics.py %t.llvm.json %t/llvm.expected.json
 ; RUN: dxil-as %t/dxil.ll -o %t.dxil.bc
 ; RUN: dxil-analyze %t.dxil.bc -o %t.dxil.json
-; RUN: %python %t/check.py %t.dxil.json %t/dxil.expected.json
-
-;--- check.py
-import json
-import sys
-
-with open(sys.argv[1]) as f:
-    report = json.load(f)
-with open(sys.argv[2]) as f:
-    expected = json.load(f)
-
-keys = [
-    "instruction_count", "basic_block_count", "alu_count", "special_math_count",
-    "memory_count", "memory_read_count", "memory_write_count",
-    "texture_sampling_count", "coordination_count",
-]
-functions = report.pop("functions")
-assert [f["name"] for f in functions] == list(expected)
-total = dict.fromkeys(keys, 0)
-for function in functions:
-    name = function.pop("name")
-    counts = dict.fromkeys(keys, 0)
-    counts.update(expected[name])
-    assert function == counts, (name, function, counts)
-    for key in keys:
-        total[key] += counts[key]
-assert report == total, (report, total)
+; RUN: %python %S/Inputs/check-statistics.py %t.dxil.json %t/dxil.expected.json
 
 ;--- llvm.expected.json
 {

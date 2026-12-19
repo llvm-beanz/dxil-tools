@@ -92,3 +92,51 @@ counts or execution costs.
   "texture_sampling_count": 0
 }
 ```
+
+### SPIR-V analysis
+
+`tools/spirv-analyze.py` produces the same JSON counters for SPIR-V, using
+`spirv-dis` from `PATH`. It requires Python 3 and SPIRV-Tools, but no Python
+packages or LLVM build.
+
+```shell
+python3 tools/spirv-analyze.py shader.spv
+python3 tools/spirv-analyze.py shader.spv -o analysis.json
+cat shader.spv | python3 tools/spirv-analyze.py
+```
+
+Function names come from `OpName`, falling back to an entry-point name or the
+numeric SPIR-V ID (for example, `%42`). Declarations without blocks are omitted.
+Only instructions inside function blocks are counted: `OpFunction`,
+`OpFunctionParameter`, `OpFunctionEnd`, and `OpLabel` are not instructions in the
+total; labels contribute to `basic_block_count`. Merge instructions contribute
+to the instruction total, just like other control-flow bookkeeping.
+
+Core debug instructions and debug-info extended instructions are excluded.
+Core SPIR-V, GLSL.std.450, and OpenCL.std operations are classified into the same
+categories as DXIL. Loads/stores of shader inputs/outputs and resource handles
+contribute only to the instruction total. Explicit image reads/fetches and
+writes count as memory, not sampling; atomics count only as coordination.
+Unclassified instructions and extension operations remain in the instruction
+total without contributing to a category. Counts describe each IR's operations,
+so equal source programs need not have equal DXIL and SPIR-V counts.
+
+The SPIR-V regression tests require both `spirv-as` and `spirv-dis` on `PATH`;
+they are skipped when these tools are unavailable.
+
+### Automatic format detection
+
+`tools/shader-analyze.py` detects the input format from its binary header, not
+its filename extension, and forwards it to the appropriate analyzer:
+
+```shell
+python3 tools/shader-analyze.py shader.bin
+python3 tools/shader-analyze.py shader.bin -o analysis.json
+cat shader.bin | python3 tools/shader-analyze.py
+```
+
+It recognizes little- and big-endian SPIR-V, raw or wrapped DXIL bitcode, and
+DXContainers. DXIL inputs use `dxil-analyze` from `PATH`; SPIR-V inputs use the
+sibling `spirv-analyze.py` script, which requires `spirv-dis` on `PATH`.
+Unknown formats are rejected without creating or changing the output file.
+Backend JSON, diagnostics, and failure status are passed through.
